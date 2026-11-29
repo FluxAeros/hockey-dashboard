@@ -59,6 +59,8 @@ export default function Dashboard() {
 
   const [selectedGame, setSelectedGame] = useState<NHLGame | null>(null);
   const [shots, setShots] = useState<Shot[]>([]);
+  const shotsCountRef = useRef<number>(0);
+  shotsCountRef.current = shots.length;
   const [playByPlay, setPlayByPlay] = useState<PlayEvent[]>([]);
   const [pinnedGameIds, setPinnedGameIds] = useState<number[]>(() => {
     try {
@@ -268,14 +270,17 @@ export default function Dashboard() {
   }, [scheduleGames]);
 
   const handleGameUpdate = useCallback((payload: GameLivePayload, incomingGameId: string) => {
-    // Always keep pinned multi-game payloads up to date
+    // Always keep pinned multi-game payloads up to date (never overwrite with empty arrays on transient hiccups)
     setPinnedLiveData((prev) => ({
       ...prev,
       [incomingGameId]: {
         ...(prev[incomingGameId] || { shots: [] }),
         ...payload,
         shots: payload.shots && payload.shots.length > 0 ? payload.shots : (prev[incomingGameId]?.shots ?? []),
-        playByPlay: payload.playByPlay !== undefined ? payload.playByPlay : prev[incomingGameId]?.playByPlay,
+        playByPlay:
+          payload.playByPlay && payload.playByPlay.length > 0
+            ? payload.playByPlay
+            : (prev[incomingGameId]?.playByPlay ?? []),
       },
     }));
 
@@ -356,7 +361,7 @@ export default function Dashboard() {
     if (payload.shots && payload.shots.length > 0) {
       setShots(payload.shots);
     }
-    if (payload.playByPlay !== undefined) {
+    if (payload.playByPlay && payload.playByPlay.length > 0) {
       setPlayByPlay(payload.playByPlay);
     }
     if (payload.winProbability !== undefined && payload.winProbability !== null) {
@@ -574,8 +579,8 @@ export default function Dashboard() {
         })
         .catch(err => console.warn("Failed to load matchups in background", err));
 
-      let newShots: Shot[] = [];
-      let newPlays: PlayEvent[] = [];
+      let newShots: Shot[] | null = null;
+      let newPlays: PlayEvent[] | null = null;
       if (xgRes.status === "fulfilled" && xgRes.value.ok) {
         try {
           const xgData = await xgRes.value.json() as {
@@ -589,8 +594,6 @@ export default function Dashboard() {
           newPlays = xgData.playByPlay ?? [];
           if (xgData.winProbability) {
             setWinProbability(xgData.winProbability);
-          } else {
-            setWinProbability(null);
           }
           if (xgData.timeouts) {
             setTimeouts(xgData.timeouts);
@@ -600,11 +603,9 @@ export default function Dashboard() {
           }
         } catch (e) {
           console.warn("Failed to parse xg data", e);
-          setWinProbability(null);
         }
       } else {
         console.warn("xG fetch failed");
-        setWinProbability(null);
       }
       
       let actualHomeId: number | null = game.homeTeam?.id ?? null; 
@@ -708,7 +709,7 @@ export default function Dashboard() {
         setHomeTeamId(actualHomeId);
       }
 
-      if (newShots.length && actualHomeId === null) {
+      if (newShots && newShots.length && actualHomeId === null) {
         const ids = [...new Set(newShots.map(s => s.team_id).filter((id): id is number => id !== null))];
         if (ids.length) {
           actualHomeId = ids[0];
@@ -716,11 +717,16 @@ export default function Dashboard() {
         }
       }
 
-      setShots(newShots);
-      setPlayByPlay(newPlays);
+      if (newShots !== null) {
+        setShots((prev) => (newShots!.length > 0 || prev.length === 0 ? newShots! : prev));
+      }
+      if (newPlays !== null) {
+        setPlayByPlay((prev) => (newPlays!.length > 0 || prev.length === 0 ? newPlays! : prev));
+      }
       setLastUpdated(new Date());
       setGameStatus("live");
 
+      const effectiveShotCount = newShots && newShots.length > 0 ? newShots.length : shotsCountRef.current;
       const gameIsLive = isGameActiveLive({ ...game, gameState: currentGameState }, currentGameState);
       setIsLive(gameIsLive);
 
@@ -729,9 +735,9 @@ export default function Dashboard() {
       const scheduledTimeStr = formatGameScheduleDateTime(game.startTimeUTC);
 
       if (gameIsLive) {
-        setStatusMsg(newShots.length ? `${newShots.length} shots recorded (Live)` : "Game is live · Waiting for first shot");
+        setStatusMsg(effectiveShotCount ? `${effectiveShotCount} shots recorded (Live)` : "Game is live · Waiting for first shot");
       } else if (isFinal) {
-        setStatusMsg(`Final · ${newShots.length} shots recorded · Polling paused`);
+        setStatusMsg(`Final · ${effectiveShotCount} shots recorded · Polling paused`);
       } else if (scheduledTimeStr) {
         const startTime = game.startTimeUTC ? new Date(game.startTimeUTC).getTime() : 0;
         if (startTime && Date.now() < startTime) {
@@ -740,7 +746,7 @@ export default function Dashboard() {
           setStatusMsg(`Scheduled for ${scheduledTimeStr} · Pre-game · Polling paused`);
         }
       } else {
-        setStatusMsg(newShots.length ? `${newShots.length} shots loaded · Polling paused` : "Game scheduled · Pre-game");
+        setStatusMsg(effectiveShotCount ? `${effectiveShotCount} shots loaded · Polling paused` : "Game scheduled · Pre-game");
       }
 
       return gameIsLive;

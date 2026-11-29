@@ -1296,8 +1296,32 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mod
             return_exceptions=True
         )
     else:
-        pbp_res = await nhl_get(pbp_url)
+        try:
+            pbp_res = await nhl_get(pbp_url)
+        except Exception as exc:
+            pbp_res = exc
         box_res = None
+
+    # If the NHL play-by-play request transiently failed, fall back to cached data
+    # instead of returning empty shots/playByPlay and wiping out clients.
+    pbp_ok = (not isinstance(pbp_res, Exception)) and (pbp_res.status_code == 200)
+    if not pbp_ok:
+        fallback_pbp = cache.get(pbp_key) or get_cached_game(pbp_key)
+        fallback_box = cache.get(box_key) or get_cached_game(box_key) or {}
+        if fallback_pbp:
+            return {
+                "shots": fallback_pbp.get("shots", []),
+                "playByPlay": fallback_pbp.get("playByPlay", []),
+                "winProbability": fallback_pbp.get("winProbability"),
+                "gameState": fallback_pbp.get("gameState", fallback_box.get("gameState", "FUT")),
+                "clock": fallback_box.get("clock") or fallback_pbp.get("clock"),
+                "periodDescriptor": fallback_box.get("periodDescriptor") or fallback_pbp.get("periodDescriptor"),
+                "timeouts": fallback_pbp.get("timeouts", {"homeRemaining": 1, "awayRemaining": 1}),
+                "powerPlay": fallback_pbp.get("powerPlay") or {"hasPowerPlay": False, "advantage": "5-on-5", "ppTeamAbbr": "", "shortHandedTeamAbbr": ""},
+                "boxscore": fallback_box,
+            }
+        if force_fresh:
+            return {}
 
     box_data = dict(cached_box_existing) if isinstance(cached_box_existing, dict) else {}
     game_state = box_data.get("gameState", "FUT")
@@ -1968,13 +1992,6 @@ async def get_standings_date(date: str):
     return await cache.get_or_set(f"standings_{date}", fetch_standings_date, ttl=86400)
 
 
-if __name__ == "__main__":
-    import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
-
-
-
 # ==========================================
 # Web Push Goal Notifications (iOS PWA & Desktop)
 # ==========================================
@@ -2216,3 +2233,9 @@ async def send_test_push(req: PushEndpointRequest):
             detail="Server Web Push is not yet configured with VAPID keys (pywebpush).",
         )
     return {"status": "sent"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port)

@@ -8,10 +8,20 @@ export const API_BASE =
 
 function deriveWsBase(): string {
   const explicitWs = (import.meta.env.VITE_WS_URL || "").replace(/\/+$/, "");
-  if (explicitWs) return explicitWs;
+  if (explicitWs) {
+    if (explicitWs.startsWith("/") && typeof window !== "undefined") {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${proto}//${window.location.host}${explicitWs}`;
+    }
+    return explicitWs;
+  }
   if (rawApiUrl) {
     if (rawApiUrl.startsWith("https://")) return `wss://${rawApiUrl.slice("https://".length)}`;
     if (rawApiUrl.startsWith("http://")) return `ws://${rawApiUrl.slice("http://".length)}`;
+    if (rawApiUrl.startsWith("/") && typeof window !== "undefined") {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${proto}//${window.location.host}${rawApiUrl}`;
+    }
     return rawApiUrl;
   }
   if (typeof window !== "undefined") {

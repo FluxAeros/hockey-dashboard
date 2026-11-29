@@ -146,15 +146,33 @@ export function PlayByPlayFeed({
               const isPenalty = play.category === "penalty" || play.type === "penalty";
               const isPeriod = play.category === "period";
 
+              if (isPeriod) {
+                return (
+                  <motion.div
+                    key={`${play.id}-${play.sortOrder}`}
+                    layout
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2, ease: "easeOut" }}
+                    className="pbp-period-divider"
+                  >
+                    <span className="pbp-period-line" aria-hidden="true" />
+                    <span className="pbp-period-pill">{play.headline}</span>
+                    <span className="pbp-period-line" aria-hidden="true" />
+                  </motion.div>
+                );
+              }
+
               return (
                 <motion.div
                   key={`${play.id}-${play.sortOrder}`}
                   layout
-                  initial={{ opacity: 0, y: -12 }}
+                  initial={{ opacity: 0, y: -10 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.22, ease: "easeOut" }}
-                  className={`pbp-item ${isGoal ? "is-goal" : ""} ${isPenalty ? "is-penalty" : ""} ${isPeriod ? "is-period" : ""} ${isLatest ? "is-latest" : ""}`}
+                  className={`pbp-item ${play.teamAbbr ? "has-team" : ""} ${isGoal ? "is-goal" : ""} ${isPenalty ? "is-penalty" : ""} ${isLatest ? "is-latest" : ""}`}
                   style={
                     {
                       "--pbp-team-color": teamColor,
@@ -171,12 +189,14 @@ export function PlayByPlayFeed({
 
                   <div className="pbp-icon-col">
                     {play.teamAbbr ? (
-                      <img
-                        src={`https://assets.nhle.com/logos/nhl/svg/${play.teamAbbr}_light.svg`}
-                        alt={play.teamAbbr}
-                        className="pbp-team-logo"
-                        loading="lazy"
-                      />
+                      <div className="pbp-logo-medallion">
+                        <img
+                          src={`https://assets.nhle.com/logos/nhl/svg/${play.teamAbbr}_light.svg`}
+                          alt={play.teamAbbr}
+                          className="pbp-team-logo"
+                          loading="lazy"
+                        />
+                      </div>
                     ) : (
                       <span className="pbp-icon-fallback">
                         {getCategoryIcon(play.category, play.type)}
@@ -186,9 +206,13 @@ export function PlayByPlayFeed({
 
                   <div className="pbp-content-col">
                     <div className="pbp-headline-row">
-                      <span className="pbp-category-icon" aria-hidden="true">
-                        {getCategoryIcon(play.category, play.type)}
-                      </span>
+                      {isGoal && <span className="pbp-event-tag goal">GOAL</span>}
+                      {isPenalty && <span className="pbp-event-tag penalty">PENALTY</span>}
+                      {!isGoal && !isPenalty && (
+                        <span className="pbp-category-icon" aria-hidden="true">
+                          {getCategoryIcon(play.category, play.type)}
+                        </span>
+                      )}
                       <span className="pbp-headline">{play.headline}</span>
                       {isLatest && <span className="pbp-latest-badge">LATEST</span>}
                     </div>
