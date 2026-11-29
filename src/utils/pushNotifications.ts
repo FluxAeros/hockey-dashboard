@@ -1,4 +1,5 @@
 import { API_BASE } from "./api";
+import type { PlayEvent } from "../types";
 
 export interface PushStatus {
   supported: boolean;
@@ -172,8 +173,8 @@ export async function sendTestGoalNotification(): Promise<{ ok: boolean; message
   }
 
   if (Notification.permission === "granted") {
-    await reg.showNotification("🚨 GOAL! Colorado Avalanche", {
-      body: "COL 3 – 2 DAL · 2nd Period 08:14",
+    await reg.showNotification("GOAL — Nathan MacKinnon scores (wrist shot)", {
+      body: "Assists: Cale Makar, Mikko Rantanen · COL 3 – 2 DAL · P2 08:14",
       icon: "/pwa-192x192.png",
       badge: "/favicon-32x32.png",
       tag: "chelstatz-test-goal",
@@ -183,4 +184,106 @@ export async function sendTestGoalNotification(): Promise<{ ok: boolean; message
   }
 
   return { ok: false, message: "Enable goal alerts first to send a test notification." };
+}
+
+/**
+ * Sync the user's followed teams list to their active Web Push subscription
+ * on the backend whenever favorites change.
+ */
+export async function syncPushSubscriptionTeams(teams: string[]): Promise<void> {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+    const sub = reg && "pushManager" in reg ? await reg.pushManager.getSubscription() : null;
+    if (!sub) return;
+    const token = localStorage.getItem("chelstatz_jwt_token");
+    await fetch(`${API_BASE}/push/subscribe`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        subscription: sub.toJSON(),
+        teams,
+      }),
+    });
+  } catch {
+    // ignore background sync errors
+  }
+}
+
+/**
+ * Fire a browser/SW notification directly from a live play-by-play feed entry
+ * (goal or period-start). Uses the same event tag as server Web Push so the OS
+ * deduplicates if both arrive.
+ */
+export async function notifyFeedEvent(params: {
+  gameId: string | number;
+  play: PlayEvent;
+  awayAbbr: string;
+  homeAbbr: string;
+  awayScore: number;
+  homeScore: number;
+}): Promise<void> {
+  if (typeof window === "undefined") return;
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  if (localStorage.getItem("chelstatz_goal_alerts_enabled") !== "true") return;
+
+  const { gameId, play, awayAbbr, homeAbbr, awayScore, homeScore } = params;
+  const evType = play.type;
+  if (evType !== "goal" && evType !== "period-start") return;
+
+  let title = "";
+  let body = "";
+  const clockPart = `${play.periodLabel || ""} ${play.timeRemaining || ""}`.trim();
+
+  if (evType === "goal") {
+    title = play.headline || `GOAL — ${awayAbbr} @ ${homeAbbr}`;
+    const parts: string[] = [];
+    if (play.subtext) {
+      parts.push(play.subtext);
+    } else {
+      parts.push(`${awayAbbr} ${awayScore} – ${homeScore} ${homeAbbr}`);
+    }
+    if (clockPart) parts.push(clockPart);
+    body = parts.join(" · ");
+  } else if (evType === "period-start") {
+    title = `${awayAbbr} @ ${homeAbbr} · ${play.headline}`;
+    if ((play.period || 1) === 1 && awayScore === 0 && homeScore === 0) {
+      body = "Puck drop! Game is underway.";
+    } else {
+      body = `Score: ${awayAbbr} ${awayScore} – ${homeScore} ${homeAbbr}`;
+    }
+  }
+
+  const tag = `chelstatz-event-${gameId}-${play.id}`;
+
+  try {
+    const reg =
+      (await navigator.serviceWorker?.getRegistration("/sw.js")) ||
+      (await registerServiceWorker());
+    if (reg) {
+      await reg.showNotification(title, {
+        body,
+        icon: "/pwa-192x192.png",
+        badge: "/favicon-32x32.png",
+        tag,
+        data: { url: "/" },
+      });
+      return;
+    }
+  } catch {
+    // Fall back to window.Notification below
+  }
+
+  try {
+    new Notification(title, {
+      body,
+      icon: "/pwa-192x192.png",
+      tag,
+    });
+  } catch {
+    // ignore
+  }
 }

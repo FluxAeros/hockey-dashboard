@@ -1,21 +1,28 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import type { NHLGame, Shot, MatchupsResponse, GameStats, TimeoutsInfo, PowerPlayInfo } from "../types";
+import { AnimatePresence, motion } from "framer-motion";
+import type { NHLGame, Shot, PlayEvent, MatchupsResponse, GameStats, TimeoutsInfo, PowerPlayInfo } from "../types";
 import { todayDateString, shiftDate, formatGameScheduleDateTime, isGameActiveLive, getPeriodClockInfo } from "../utils/helpers";
 import { GameCard } from "../components/GameCard";
 import { HockeyRink } from "../components/HockeyRink";
 import { MatchupBoard } from "../components/MatchupBoard";
 import { Scoreboard } from "../components/Scoreboard";
+import { PlayByPlayFeed } from "../components/PlayByPlayFeed";
+import { RedZoneGrid } from "../components/RedZoneGrid";
 import { FollowedTeamsWidget } from "../components/FollowedTeamsWidget";
-import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Radio } from "lucide-react";
 import { DatePicker } from "../components/DatePicker";
 import { NHL_TEAMS_METADATA } from "../utils/nhlDivisions";
 import { TEAM_COLORS } from "../utils/helpers";
 import { GoalCelebration } from "../components/GoalCelebration";
 import { API_BASE } from "../utils/api";
 import { useLiveSync, type GameLivePayload } from "../hooks/useLiveSync";
+import { useAuth } from "../context/AuthContext";
+import { notifyFeedEvent } from "../utils/pushNotifications";
 
-const REFRESH_INTERVAL = 10000;
+const REFRESH_INTERVAL = 4000;
+const PINNED_STORAGE_KEY = "chelstatz_pinned_games";
+const MAX_PINNED_GAMES = 6;
 
 function resolveTeamFullName(team: any, fallbackAbbr: string): string {
   if (team?.name?.default) return team.name.default;
@@ -32,6 +39,9 @@ function resolveTeamFullName(team: any, fallbackAbbr: string): string {
 export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { favorites } = useAuth();
+  const seenNotifyEventIdsRef = useRef<Record<string, Set<string>>>({});
+  const scheduleGamesRef = useRef<NHLGame[]>([]);
   
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     return location.state?.selectedDate || sessionStorage.getItem("dashboard_date") || todayDateString();
@@ -41,6 +51,7 @@ export default function Dashboard() {
     sessionStorage.setItem("dashboard_date", selectedDate);
   }, [selectedDate]);
   const [scheduleGames, setScheduleGames] = useState<NHLGame[]>([]);
+  scheduleGamesRef.current = scheduleGames;
   const [scheduleWeek, setScheduleWeek] = useState<any[]>([]);
   const [nextStartDate, setNextStartDate] = useState<string | null>(null);
   const [scheduleLoading, setScheduleLoading] = useState<boolean>(false);
@@ -48,6 +59,27 @@ export default function Dashboard() {
 
   const [selectedGame, setSelectedGame] = useState<NHLGame | null>(null);
   const [shots, setShots] = useState<Shot[]>([]);
+  const [playByPlay, setPlayByPlay] = useState<PlayEvent[]>([]);
+  const [pinnedGameIds, setPinnedGameIds] = useState<number[]>(() => {
+    try {
+      const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "number") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [redZoneMode, setRedZoneMode] = useState<boolean>(false);
+  const [pinnedLiveData, setPinnedLiveData] = useState<Record<string, GameLivePayload>>({});
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedGameIds));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pinnedGameIds]);
   const [homeTeamId, setHomeTeamId] = useState<number | null>(null);
   const [homeTeamName, setHomeTeamName] = useState<string>("Home");
   const [awayTeamName, setAwayTeamName] = useState<string>("Away");
@@ -95,6 +127,7 @@ export default function Dashboard() {
     stopPolling();
     setSelectedGame(null);
     setShots([]);
+    setPlayByPlay([]);
     setHomeTeamId(null);
     setHomeTeamName("Home");
     setAwayTeamName("Away");
@@ -193,10 +226,138 @@ export default function Dashboard() {
     }
   }, [selectedGame]);
 
-  const handleGameUpdate = useCallback((payload: GameLivePayload) => {
-    if (!selectedGame) return;
+  const pinnedGamesForDate = useMemo(() => {
+    const idSet = new Set(pinnedGameIds);
+    return scheduleGames.filter((g) => idSet.has(g.id));
+  }, [scheduleGames, pinnedGameIds]);
+
+  const unpinnedLiveGames = useMemo(() => {
+    const idSet = new Set(pinnedGameIds);
+    return scheduleGames.filter((g) => isGameActiveLive(g, g.gameState) && !idSet.has(g.id));
+  }, [scheduleGames, pinnedGameIds]);
+
+  const handleTogglePin = useCallback((game: NHLGame) => {
+    setPinnedGameIds((prev) => {
+      if (prev.includes(game.id)) {
+        return prev.filter((id) => id !== game.id);
+      }
+      if (prev.length >= MAX_PINNED_GAMES) {
+        return [...prev.slice(1), game.id];
+      }
+      return [...prev, game.id];
+    });
+  }, []);
+
+  const handleUnpin = useCallback((gameId: number) => {
+    setPinnedGameIds((prev) => prev.filter((id) => id !== gameId));
+  }, []);
+
+  const handlePinAllLive = useCallback(() => {
+    const liveIds = scheduleGames
+      .filter((g) => isGameActiveLive(g, g.gameState))
+      .slice(0, MAX_PINNED_GAMES)
+      .map((g) => g.id);
+    if (liveIds.length > 0) {
+      setPinnedGameIds((prev) => {
+        const merged = Array.from(new Set([...prev, ...liveIds]));
+        return merged.slice(0, MAX_PINNED_GAMES);
+      });
+      setRedZoneMode(true);
+      setGamesCollapsed(true);
+    }
+  }, [scheduleGames]);
+
+  const handleGameUpdate = useCallback((payload: GameLivePayload, incomingGameId: string) => {
+    // Always keep pinned multi-game payloads up to date
+    setPinnedLiveData((prev) => ({
+      ...prev,
+      [incomingGameId]: {
+        ...(prev[incomingGameId] || { shots: [] }),
+        ...payload,
+        shots: payload.shots && payload.shots.length > 0 ? payload.shots : (prev[incomingGameId]?.shots ?? []),
+        playByPlay: payload.playByPlay !== undefined ? payload.playByPlay : prev[incomingGameId]?.playByPlay,
+      },
+    }));
+
+    const box = payload.boxscore;
+    const activeClock = payload.clock || box?.clock;
+    const activePdesc = payload.periodDescriptor || box?.periodDescriptor;
+    const updatedState = box?.gameState || payload.gameState;
+
+    // Trigger rich browser/SW notifications for newly arrived goals & period-start events
+    // for the user's followed teams (deduplicated with server Web Push via shared event tag)
+    if (Array.isArray(payload.playByPlay) && payload.playByPlay.length > 0) {
+      const relevant = payload.playByPlay.filter(
+        (p) => p.type === "goal" || p.type === "period-start"
+      );
+      const currentKeys = new Set(relevant.map((p) => `${p.type}:${p.id}`));
+      const existingSeen = seenNotifyEventIdsRef.current[incomingGameId];
+
+      if (!existingSeen) {
+        // Seed on first payload for this game so historical plays don't trigger alerts
+        seenNotifyEventIdsRef.current[incomingGameId] = currentKeys;
+      } else {
+        const newEvents = [...relevant]
+          .reverse()
+          .filter((p) => !existingSeen.has(`${p.type}:${p.id}`));
+        currentKeys.forEach((k) => existingSeen.add(k));
+
+        if (newEvents.length > 0) {
+          const schedMatch = scheduleGamesRef.current.find((g) => String(g.id) === incomingGameId);
+          const awayAbbr = (box?.awayTeam?.abbrev || schedMatch?.awayTeam?.abbrev || "").toUpperCase();
+          const homeAbbr = (box?.homeTeam?.abbrev || schedMatch?.homeTeam?.abbrev || "").toUpperCase();
+          const awayScore = box?.awayTeam?.score ?? schedMatch?.awayTeam?.score ?? 0;
+          const homeScore = box?.homeTeam?.score ?? schedMatch?.homeTeam?.score ?? 0;
+
+          const favSet = new Set(favorites.map((f) => f.toUpperCase()));
+          const matchesFollowed =
+            favSet.size === 0 || (awayAbbr && favSet.has(awayAbbr)) || (homeAbbr && favSet.has(homeAbbr));
+
+          if (matchesFollowed && awayAbbr && homeAbbr) {
+            for (const play of newEvents) {
+              notifyFeedEvent({
+                gameId: incomingGameId,
+                play,
+                awayAbbr,
+                homeAbbr,
+                awayScore,
+                homeScore,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Keep schedule card synced for any game receiving live updates
+    if (box?.homeTeam && box?.awayTeam) {
+      const updatedHome = box.homeTeam.score ?? 0;
+      const updatedAway = box.awayTeam.score ?? 0;
+      setScheduleGames((prevGames) =>
+        prevGames.map((g) => {
+          if (String(g.id) === incomingGameId) {
+            return {
+              ...g,
+              gameState: updatedState || g.gameState,
+              clock: activeClock || g.clock,
+              periodDescriptor: activePdesc || g.periodDescriptor,
+              awayTeam: { ...g.awayTeam, score: updatedAway },
+              homeTeam: { ...g.homeTeam, score: updatedHome },
+              winProbability: payload.winProbability !== undefined ? payload.winProbability : g.winProbability,
+            };
+          }
+          return g;
+        })
+      );
+    }
+
+    if (!selectedGame || String(selectedGame.id) !== incomingGameId) return;
+
     if (payload.shots && payload.shots.length > 0) {
       setShots(payload.shots);
+    }
+    if (payload.playByPlay !== undefined) {
+      setPlayByPlay(payload.playByPlay);
     }
     if (payload.winProbability !== undefined && payload.winProbability !== null) {
       setWinProbability(payload.winProbability);
@@ -208,15 +369,11 @@ export default function Dashboard() {
       setPowerPlay(payload.powerPlay);
     }
 
-    const box = payload.boxscore;
-    const currentGameState = box?.gameState || payload.gameState || selectedGame.gameState;
+    const currentGameState = updatedState || selectedGame.gameState;
 
-    // Update live clock and period descriptor
-    const activeClock = payload.clock || box?.clock;
     if (activeClock) {
       setGameClock(activeClock);
     }
-    const activePdesc = payload.periodDescriptor || box?.periodDescriptor;
     if (activePdesc) {
       setPeriodDescriptor(activePdesc);
     }
@@ -269,7 +426,6 @@ export default function Dashboard() {
         awayShots: box.awayTeam.sog ?? 0,
       });
 
-      // Dynamically update corresponding game card in scheduleGames and selectedGame
       setSelectedGame(prev => prev ? {
         ...prev,
         gameState: currentGameState,
@@ -278,21 +434,6 @@ export default function Dashboard() {
         awayTeam: { ...prev.awayTeam, score: newAway },
         homeTeam: { ...prev.homeTeam, score: newHome },
       } : null);
-
-      setScheduleGames(prevGames => prevGames.map(g => {
-        if (g.id === selectedGame.id) {
-          return {
-            ...g,
-            gameState: currentGameState,
-            clock: activeClock || g.clock,
-            periodDescriptor: activePdesc || g.periodDescriptor,
-            awayTeam: { ...g.awayTeam, score: newAway },
-            homeTeam: { ...g.homeTeam, score: newHome },
-            winProbability: payload.winProbability !== undefined ? payload.winProbability : g.winProbability,
-          };
-        }
-        return g;
-      }));
     }
 
     const gameIsLive = isGameActiveLive({ ...selectedGame, gameState: currentGameState }, currentGameState);
@@ -313,14 +454,86 @@ export default function Dashboard() {
     } else if (["OVER", "OFF", "FINAL"].includes(currentGameState)) {
       setStatusMsg(`Final · ${shotCount} shots recorded · Polling paused`);
     }
-  }, [selectedGame, shots.length, gameClock, periodDescriptor]);
+  }, [selectedGame, shots.length, gameClock, periodDescriptor, favorites]);
+
+  const subscribedLiveIds = useMemo(() => {
+    const ids = new Set<number>();
+    if (redZoneMode) {
+      pinnedGamesForDate.forEach((g) => ids.add(g.id));
+    }
+    // Also subscribe to live games for followed teams when alerts are enabled
+    const alertsEnabled =
+      typeof window !== "undefined" &&
+      localStorage.getItem("chelstatz_goal_alerts_enabled") === "true";
+    if (alertsEnabled && favorites.length > 0) {
+      const favSet = new Set(favorites.map((f) => f.toUpperCase()));
+      for (const g of scheduleGames) {
+        if (!isGameActiveLive(g, g.gameState)) continue;
+        const away = (g.awayTeam?.abbrev || "").toUpperCase();
+        const home = (g.homeTeam?.abbrev || "").toUpperCase();
+        if (favSet.has(away) || favSet.has(home)) {
+          ids.add(g.id);
+        }
+      }
+    }
+    return Array.from(ids);
+  }, [redZoneMode, pinnedGamesForDate, scheduleGames, favorites]);
 
   const { isConnected } = useLiveSync({
     date: selectedDate,
-    gameId: selectedGame?.id ?? null,
+    gameId: !redZoneMode ? (selectedGame?.id ?? null) : null,
+    gameIds: subscribedLiveIds,
     onScheduleUpdate: handleScheduleUpdate,
     onGameUpdate: handleGameUpdate,
   });
+
+  // Prime initial data for pinned games in RedZone mode so feeds appear immediately
+  useEffect(() => {
+    if (!redZoneMode || pinnedGamesForDate.length === 0) return;
+    let cancelled = false;
+
+    const loadPinned = async (gid: string) => {
+      try {
+        const [xgRes, boxRes] = await Promise.allSettled([
+          fetch(`${API_BASE}/game/${gid}`, { cache: "no-store" }),
+          fetch(`${API_BASE}/boxscore/${gid}`, { cache: "no-store" }),
+        ]);
+        if (cancelled) return;
+        const xgData = xgRes.status === "fulfilled" && xgRes.value.ok ? await xgRes.value.json() : null;
+        const boxData = boxRes.status === "fulfilled" && boxRes.value.ok ? await boxRes.value.json() : null;
+        if (cancelled || (!xgData && !boxData)) return;
+
+        setPinnedLiveData((prev) => ({
+          ...prev,
+          [gid]: {
+            shots: xgData?.shots ?? prev[gid]?.shots ?? [],
+            playByPlay: xgData?.playByPlay ?? prev[gid]?.playByPlay ?? [],
+            winProbability: xgData?.winProbability ?? prev[gid]?.winProbability,
+            gameState: boxData?.gameState || xgData?.gameState || prev[gid]?.gameState,
+            clock: boxData?.clock || xgData?.clock || prev[gid]?.clock,
+            periodDescriptor: boxData?.periodDescriptor || xgData?.periodDescriptor || prev[gid]?.periodDescriptor,
+            timeouts: xgData?.timeouts ?? prev[gid]?.timeouts,
+            powerPlay: xgData?.powerPlay ?? prev[gid]?.powerPlay,
+            boxscore: boxData ?? prev[gid]?.boxscore,
+          },
+        }));
+      } catch {
+        // ignore individual pinned fetch failure
+      }
+    };
+
+    for (const g of pinnedGamesForDate) {
+      const gid = String(g.id);
+      const existing = pinnedLiveData[gid];
+      if (!existing || !existing.playByPlay || existing.playByPlay.length === 0) {
+        loadPinned(gid);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [redZoneMode, pinnedGamesForDate, isConnected]);
 
   // Stop HTTP polling whenever WebSocket live sync connects, and recover schedule if initial load failed
   useEffect(() => {
@@ -362,15 +575,18 @@ export default function Dashboard() {
         .catch(err => console.warn("Failed to load matchups in background", err));
 
       let newShots: Shot[] = [];
+      let newPlays: PlayEvent[] = [];
       if (xgRes.status === "fulfilled" && xgRes.value.ok) {
         try {
           const xgData = await xgRes.value.json() as {
             shots: Shot[];
+            playByPlay?: PlayEvent[];
             winProbability?: { homeProb: number, awayProb: number };
             timeouts?: TimeoutsInfo;
             powerPlay?: PowerPlayInfo;
           };
           newShots = xgData.shots ?? [];
+          newPlays = xgData.playByPlay ?? [];
           if (xgData.winProbability) {
             setWinProbability(xgData.winProbability);
           } else {
@@ -501,6 +717,7 @@ export default function Dashboard() {
       }
 
       setShots(newShots);
+      setPlayByPlay(newPlays);
       setLastUpdated(new Date());
       setGameStatus("live");
 
@@ -553,6 +770,7 @@ export default function Dashboard() {
 
   const handleSelectGame = useCallback(async (game: NHLGame) => {
     stopPolling();
+    setRedZoneMode(false);
     setScheduleError(null);
     setSelectedGame(game);
     setGameClock(game.clock ?? null);
@@ -563,6 +781,7 @@ export default function Dashboard() {
     setTestPenaltyPreview(false);
     setGamesCollapsed(true);
     setShots([]);
+    setPlayByPlay([]);
     setHomeTeamId(game.homeTeam?.id ?? null);
     setHomeTeamName(resolveTeamFullName(game.homeTeam, game.homeTeam?.abbrev ?? "Home"));
     setAwayTeamName(resolveTeamFullName(game.awayTeam, game.awayTeam?.abbrev ?? "Away"));
@@ -735,128 +954,71 @@ export default function Dashboard() {
       )}
       
       {scheduleGames.length > 0 && (
-        <div className={`schedule-section ${gamesCollapsed && selectedGame ? 'collapsed' : ''}`}>
+        <div className="schedule-section">
           <div className="section-title-row">
             <div className="section-title">
               {scheduleGames.length} game{scheduleGames.length !== 1 ? "s" : ""} on {selectedDate}
             </div>
-            {selectedGame && (
+            <div className="section-title-actions">
               <button
-                className="games-collapse-toggle"
-                onClick={() => setGamesCollapsed(prev => !prev)}
-                aria-label={gamesCollapsed ? 'Show all games' : 'Collapse games'}
+                type="button"
+                className={`redzone-mode-toggle ${redZoneMode ? "active" : ""}`}
+                onClick={() => {
+                  setRedZoneMode((prev) => {
+                    const next = !prev;
+                    setGamesCollapsed(next);
+                    return next;
+                  });
+                }}
+                title="View pinned games side-by-side with live play-by-play feeds"
               >
-                {gamesCollapsed ? (
-                  <><span className="collapse-toggle-label">Show Games</span><ChevronDown size={16} /></>
-                ) : (
-                  <><span className="collapse-toggle-label">Hide Games</span><ChevronUp size={16} /></>
+                <Radio size={14} />
+                <span>Multi-Rink</span>
+                {pinnedGamesForDate.length > 0 && (
+                  <span className="redzone-count-pill">{pinnedGamesForDate.length}</span>
                 )}
               </button>
-            )}
-          </div>
-          <div className="game-cards-container">
-            {scheduleGames.map(game => (
-              <GameCard
-                key={game.id}
-                game={game}
-                selected={selectedGame?.id === game.id}
-                winProbability={selectedGame?.id === game.id ? winProbability : game.winProbability}
-                onSelect={handleSelectGame}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-
-
-      {selectedGame && (
-        <Scoreboard 
-          stats={s} 
-          homeTeamAbbr={homeTeamAbbr} 
-          awayTeamAbbr={awayTeamAbbr} 
-          homeTeamName={homeTeamName} 
-          awayTeamName={awayTeamName} 
-          winProbability={winProbability}
-          gameState={selectedGame.gameState}
-          clock={gameClock ?? selectedGame.clock}
-          periodDescriptor={periodDescriptor ?? selectedGame.periodDescriptor}
-          startTimeUTC={selectedGame.startTimeUTC}
-          timeouts={timeouts}
-          powerPlay={powerPlay}
-          testPenaltyPreview={testPenaltyPreview}
-          onDismissTestPenalty={() => setTestPenaltyPreview(false)}
-        />
-      )}
-
-      {selectedGame && (
-        <div className="status-bar">
-          <div className="status-message">
-            {gameStatus === "live" && isLive && (
-              <span className="pulse-dot" />
-            )}
-            <span className={gameStatus === "error" ? "text-error" : ""}>{statusMsg}</span>
-          </div>
-          <div className="status-controls">
-            {isConnected ? (
-              <div className="live-sync-indicator" title="Connected to chelstatz live real-time synchronization engine">
-                <span className="pulse-dot-green" />
-                <span className="live-sync-text">Live Sync</span>
-              </div>
-            ) : pollingActive ? (
-              <>
-                <span className="status-text">Refresh in {countdown}s</span>
-                <button className="btn-secondary" onClick={stopPolling}>Pause</button>
-              </>
-            ) : (
-              selectedGame && (
+              {(selectedGame || redZoneMode) && (
                 <button
-                  className="btn-secondary"
-                  onClick={async () => {
-                    const gameIsLive = await fetchGameData(selectedGame);
-                    if (gameIsLive && !isConnected) {
-                      startPolling(selectedGame);
-                    }
-                  }}
+                  className="games-collapse-toggle"
+                  onClick={() => setGamesCollapsed(prev => !prev)}
+                  aria-label={gamesCollapsed ? 'Show all games' : 'Collapse games'}
                 >
-                  {isLive ? "Resume" : "Refresh"}
+                  {gamesCollapsed ? (
+                    <><span className="collapse-toggle-label">Show Games</span><ChevronDown size={16} /></>
+                  ) : (
+                    <><span className="collapse-toggle-label">Hide Games</span><ChevronUp size={16} /></>
+                  )}
                 </button>
-              )
-            )}
-            {lastUpdated && (
-              <span className="status-text">Updated {lastUpdated.toLocaleTimeString()}</span>
-            )}
-            {/* Test button – always visible when game loaded */}
-            <button
-              className="btn-secondary"
-              style={{ opacity: 0.6, fontSize: "0.75rem" }}
-              title="Test the goal celebration animation"
-              onClick={() => {
-                // Alternate between home and away for testing
-                const useHome = Math.random() > 0.5;
-                setGoalCelebration({
-                  visible: true,
-                  teamAbbr: useHome ? homeTeamAbbr : awayTeamAbbr,
-                  teamName: useHome ? homeTeamName : awayTeamName,
-                });
-              }}
-            >
-              Test Goal
-            </button>
-            <button
-              className="btn-secondary"
-              style={{
-                opacity: testPenaltyPreview ? 1 : 0.6,
-                fontSize: "0.75rem",
-                borderColor: testPenaltyPreview ? "#f59e0b" : undefined,
-                color: testPenaltyPreview ? "#f59e0b" : undefined,
-              }}
-              title="Test the penalty box mugshot widget"
-              onClick={() => setTestPenaltyPreview(prev => !prev)}
-            >
-              {testPenaltyPreview ? "Hide Penalty" : "Test Penalty"}
-            </button>
+              )}
+            </div>
           </div>
+          <AnimatePresence initial={false}>
+            {!(gamesCollapsed && (selectedGame || redZoneMode)) && (
+              <motion.div
+                key="schedule-games-collapse"
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.3, ease: [0.4, 0, 0.2, 1] }}
+                style={{ overflow: "hidden", padding: "6px", margin: "-6px" }}
+              >
+                <div className="game-cards-container">
+                  {scheduleGames.map(game => (
+                    <GameCard
+                      key={game.id}
+                      game={game}
+                      selected={!redZoneMode && selectedGame?.id === game.id}
+                      winProbability={selectedGame?.id === game.id ? winProbability : game.winProbability}
+                      onSelect={handleSelectGame}
+                      pinned={pinnedGameIds.includes(game.id)}
+                      onTogglePin={handleTogglePin}
+                    />
+                  ))}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       )}
 
@@ -871,25 +1033,166 @@ export default function Dashboard() {
         />
       )}
 
-      {selectedGame && (
-        <div className="rink-section">
-          <HockeyRink 
-            shots={shots} 
-            homeTeamId={homeTeamId} 
-            homeAbbr={homeTeamAbbr} 
-            awayAbbr={awayTeamAbbr} 
-          />
-        </div>
-      )}
+      <AnimatePresence mode="wait">
+        {redZoneMode ? (
+          <motion.div
+            key="redzone-stage"
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <RedZoneGrid
+              pinnedGames={pinnedGamesForDate}
+              livePayloads={pinnedLiveData}
+              onUnpin={handleUnpin}
+              onClearAll={() => setPinnedGameIds([])}
+              onPinAllLive={handlePinAllLive}
+              hasUnpinnedLiveGames={unpinnedLiveGames.length > 0}
+              onExpandGame={handleSelectGame}
+              isConnected={isConnected}
+            />
+          </motion.div>
+        ) : selectedGame ? (
+          <motion.div
+            key={`game-stage-${selectedGame.id}`}
+            className="selected-game-stage"
+            initial={{ opacity: 0, y: 18, scale: 0.99 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.99 }}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <Scoreboard 
+                stats={s} 
+                homeTeamAbbr={homeTeamAbbr} 
+                awayTeamAbbr={awayTeamAbbr} 
+                homeTeamName={homeTeamName} 
+                awayTeamName={awayTeamName} 
+                winProbability={winProbability}
+                gameState={selectedGame.gameState}
+                clock={gameClock ?? selectedGame.clock}
+                periodDescriptor={periodDescriptor ?? selectedGame.periodDescriptor}
+                startTimeUTC={selectedGame.startTimeUTC}
+                timeouts={timeouts}
+                powerPlay={powerPlay}
+                testPenaltyPreview={testPenaltyPreview}
+                onDismissTestPenalty={() => setTestPenaltyPreview(false)}
+              />
+            </motion.div>
 
-      {selectedGame && matchups && (
-        <MatchupBoard 
-          matchups={matchups} 
-          homeTeamId={homeTeamId} 
-          homeAbbr={homeTeamAbbr} 
-          awayAbbr={awayTeamAbbr} 
-        />
-      )}
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.3, delay: 0.06, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <PlayByPlayFeed
+                plays={playByPlay}
+                gameState={selectedGame.gameState}
+                isLive={isLive}
+              />
+            </motion.div>
+
+            <motion.div
+              className="selected-game-lower"
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <div className="status-bar">
+                <div className="status-message">
+                  {gameStatus === "live" && isLive && (
+                    <span className="pulse-dot" />
+                  )}
+                  <span className={gameStatus === "error" ? "text-error" : ""}>{statusMsg}</span>
+                </div>
+                <div className="status-controls">
+                  {isConnected ? (
+                    <div className="live-sync-indicator" title="Connected to chelstatz live real-time synchronization engine">
+                      <span className="pulse-dot-green" />
+                      <span className="live-sync-text">Live Sync</span>
+                    </div>
+                  ) : pollingActive ? (
+                    <>
+                      <span className="status-text">Refresh in {countdown}s</span>
+                      <button className="btn-secondary" onClick={stopPolling}>Pause</button>
+                    </>
+                  ) : (
+                    selectedGame && (
+                      <button
+                        className="btn-secondary"
+                        onClick={async () => {
+                          const gameIsLive = await fetchGameData(selectedGame);
+                          if (gameIsLive && !isConnected) {
+                            startPolling(selectedGame);
+                          }
+                        }}
+                      >
+                        {isLive ? "Resume" : "Refresh"}
+                      </button>
+                    )
+                  )}
+                  {lastUpdated && (
+                    <span className="status-text">Updated {lastUpdated.toLocaleTimeString()}</span>
+                  )}
+                  {/* Test button – always visible when game loaded */}
+                  <button
+                    className="btn-secondary"
+                    style={{ opacity: 0.6, fontSize: "0.75rem" }}
+                    title="Test the goal celebration animation"
+                    onClick={() => {
+                      // Alternate between home and away for testing
+                      const useHome = Math.random() > 0.5;
+                      setGoalCelebration({
+                        visible: true,
+                        teamAbbr: useHome ? homeTeamAbbr : awayTeamAbbr,
+                        teamName: useHome ? homeTeamName : awayTeamName,
+                      });
+                    }}
+                  >
+                    Test Goal
+                  </button>
+                  <button
+                    className="btn-secondary"
+                    style={{
+                      opacity: testPenaltyPreview ? 1 : 0.6,
+                      fontSize: "0.75rem",
+                      borderColor: testPenaltyPreview ? "#f59e0b" : undefined,
+                      color: testPenaltyPreview ? "#f59e0b" : undefined,
+                    }}
+                    title="Test the penalty box mugshot widget"
+                    onClick={() => setTestPenaltyPreview(prev => !prev)}
+                  >
+                    {testPenaltyPreview ? "Hide Penalty" : "Test Penalty"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rink-section">
+                <HockeyRink 
+                  shots={shots} 
+                  homeTeamId={homeTeamId} 
+                  homeAbbr={homeTeamAbbr} 
+                  awayAbbr={awayTeamAbbr} 
+                />
+              </div>
+
+              {matchups && (
+                <MatchupBoard 
+                  matchups={matchups} 
+                  homeTeamId={homeTeamId} 
+                  homeAbbr={homeTeamAbbr} 
+                  awayAbbr={awayTeamAbbr} 
+                />
+              )}
+            </motion.div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   );
 }

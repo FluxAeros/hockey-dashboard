@@ -2,6 +2,7 @@ import type { GameStats, TimeoutsInfo, PowerPlayInfo } from "../types";
 import { TEAM_COLORS, getReadableTeamColor, getPeriodClockInfo } from "../utils/helpers";
 import { NHL_TEAMS, getTeamCityAndMascot } from "../utils/teamsData";
 import { PenaltyBoxMugshot } from "./PenaltyBoxMugshot";
+import { useInterpolatedClock } from "../hooks/useInterpolatedClock";
 
 interface ScoreboardProps {
   stats: GameStats;
@@ -87,7 +88,8 @@ export function Scoreboard({
   const isLive = stateUpper === "LIVE" || stateUpper === "CRIT";
   const isFinal = ["FINAL", "OFF", "OVER"].includes(stateUpper);
   const isPreGame = !isLive && !isFinal;
-  const info = getPeriodClockInfo(gameState, clock, periodDescriptor, startTimeUTC);
+  const smoothClock = useInterpolatedClock(clock, gameState);
+  const info = getPeriodClockInfo(gameState, smoothClock, periodDescriptor, startTimeUTC);
 
   const mockTestPowerPlay: PowerPlayInfo = {
     hasPowerPlay: true,
@@ -157,22 +159,34 @@ export function Scoreboard({
         <div className="scoreboard-divider">
           {isLive ? (
             <div className={`scoreboard-clock-hub ${info.statusType === "intermission" ? "is-intermission" : ""}`}>
-              <div className="period-tag">
+              <div className="period-tag" title={info.primaryText}>
                 <span className={`clock-dot ${info.isRunning ? "running" : info.statusType === "intermission" ? "intermission" : "stopped"}`} />
-                <span>{info.primaryText}</span>
+                <span>{info.statusType === "intermission" ? info.shortText : info.primaryText}</span>
               </div>
 
               {info.statusType === "intermission" ? (
                 <div className="intermission-hub-content">
                   {info.timeRemaining && (
-                    <div className="intermission-time-left">{info.timeRemaining} remaining</div>
+                    <div className="intermission-time-left">{info.timeRemaining}</div>
                   )}
-                  {info.nextPeriodLabel && (
+                  {info.nextPeriodStartEstimate ? (
+                    <div className="next-period-alert" title={info.nextPeriodLabel}>
+                      <span className="estimate-icon">⏱</span>
+                      <span>
+                        {info.periodNumber && info.periodNumber < 3
+                          ? `P${info.periodNumber + 1}`
+                          : info.periodNumber === 3
+                            ? "OT"
+                            : "Next"}{" "}
+                        ~{info.nextPeriodStartEstimate}
+                      </span>
+                    </div>
+                  ) : info.nextPeriodLabel ? (
                     <div className="next-period-alert">
                       <span className="estimate-icon">⏱</span>
                       <span>{info.nextPeriodLabel}</span>
                     </div>
-                  )}
+                  ) : null}
                 </div>
               ) : info.timeRemaining ? (
                 <div className="live-clock-time">

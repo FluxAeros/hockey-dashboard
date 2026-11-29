@@ -617,3 +617,26 @@ def get_push_subscription_by_endpoint(endpoint: str) -> Optional[Dict[str, Any]]
         return row.to_dict() if row else None
     finally:
         session.close()
+
+
+def get_all_push_subscription_teams():
+    """Return (has_any_subs, watch_all_teams, subscribed_team_set)."""
+    session = SessionLocal()
+    try:
+        rows = session.query(PushSubscription).all()
+        if not rows:
+            return False, False, set()
+        watch_all = False
+        teams = set()
+        for r in rows:
+            d = r.to_dict()
+            sub_teams = d.get("teams") or []
+            if not sub_teams:
+                watch_all = True
+            else:
+                for t in sub_teams:
+                    if t:
+                        teams.add(str(t).upper())
+        return True, watch_all, teams
+    finally:
+        session.close()

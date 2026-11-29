@@ -10,7 +10,7 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("push", (event) => {
   let payload = {
-    title: "🚨 GOAL!",
+    title: "GOAL",
     body: "A goal was just scored!",
     icon: "/pwa-192x192.png",
     badge: "/favicon-32x32.png",

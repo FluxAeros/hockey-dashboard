@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, type ReactNode, useCallback } from "react";
 import { API_BASE } from "../utils/api";
+import { syncPushSubscriptionTeams } from "../utils/pushNotifications";
 import type { User } from "../types";
 
 export type { User };
@@ -79,6 +80,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsLoading(false);
     }
   }, [token, loadUser]);
+
+  // Keep backend Web Push subscription teams in sync whenever followed teams change
+  useEffect(() => {
+    syncPushSubscriptionTeams(favorites);
+  }, [favorites]);
 
   const openAuthModal = (tab: "login" | "register" = "login") => {
     setAuthModalTab(tab);

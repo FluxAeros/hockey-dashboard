@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { WS_BASE } from "../utils/api";
-import type { NHLGame, Shot, TimeoutsInfo, PowerPlayInfo } from "../types";
+import type { NHLGame, Shot, PlayEvent, TimeoutsInfo, PowerPlayInfo } from "../types";
 
 export interface GameLivePayload {
   shots: Shot[];
+  playByPlay?: PlayEvent[];
   winProbability?: { homeProb: number; awayProb: number } | null;
   gameState?: string;
   clock?: {
@@ -39,15 +40,17 @@ export interface GameLivePayload {
 
 interface UseLiveSyncOptions {
   date: string;
-  gameId: number | string | null;
+  gameId?: number | string | null;
+  gameIds?: Array<number | string>;
   onScheduleUpdate?: (games: NHLGame[]) => void;
-  onGameUpdate?: (payload: GameLivePayload) => void;
+  onGameUpdate?: (payload: GameLivePayload, gameId: string) => void;
   enabled?: boolean;
 }
 
 export function useLiveSync({
   date,
-  gameId,
+  gameId = null,
+  gameIds = [],
   onScheduleUpdate,
   onGameUpdate,
   enabled = true,
@@ -62,6 +65,25 @@ export function useLiveSync({
   const retryCountRef = useRef<number>(0);
   const isMountedRef = useRef<boolean>(true);
 
+  // Merge single gameId and multi-game gameIds into a stable sorted list
+  const normalizedGameIdsKey = useMemo(() => {
+    const set = new Set<string>();
+    if (gameId !== null && gameId !== undefined && String(gameId).trim() !== "") {
+      set.add(String(gameId));
+    }
+    for (const id of gameIds) {
+      if (id !== null && id !== undefined && String(id).trim() !== "") {
+        set.add(String(id));
+      }
+    }
+    return Array.from(set).sort().join(",");
+  }, [gameId, gameIds]);
+
+  const normalizedGameIds = useMemo(
+    () => (normalizedGameIdsKey ? normalizedGameIdsKey.split(",") : []),
+    [normalizedGameIdsKey]
+  );
+
   // Keep latest callbacks in refs to avoid reconnection loops
   const onScheduleUpdateRef = useRef(onScheduleUpdate);
   onScheduleUpdateRef.current = onScheduleUpdate;
@@ -72,15 +94,16 @@ export function useLiveSync({
   const dateRef = useRef(date);
   dateRef.current = date;
 
-  const gameIdRef = useRef(gameId);
-  gameIdRef.current = gameId;
+  const gameIdsRef = useRef<string[]>(normalizedGameIds);
+  gameIdsRef.current = normalizedGameIds;
 
-  const sendSubscription = useCallback((gid: number | string | null, d: string) => {
+  const sendSubscription = useCallback((gids: string[], d: string) => {
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
       socketRef.current.send(
         JSON.stringify({
           type: "subscribe",
-          gameId: gid ? String(gid) : null,
+          gameId: gids.length === 1 ? gids[0] : null,
+          gameIds: gids,
           date: d,
         })
       );
@@ -124,7 +147,7 @@ export function useLiveSync({
         setIsReconnecting(false);
         retryCountRef.current = 0;
         // Send initial subscription
-        sendSubscription(gameIdRef.current, dateRef.current);
+        sendSubscription(gameIdsRef.current, dateRef.current);
 
         // Setup ping keepalive
         if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
@@ -144,13 +167,10 @@ export function useLiveSync({
               onScheduleUpdateRef.current(msg.games);
               setLastSyncTime(new Date());
             }
-          } else if (msg.type === "game_update" && msg.data) {
-            if (
-              gameIdRef.current &&
-              String(msg.gameId) === String(gameIdRef.current) &&
-              onGameUpdateRef.current
-            ) {
-              onGameUpdateRef.current(msg.data);
+          } else if (msg.type === "game_update" && msg.data && msg.gameId != null) {
+            const incomingGid = String(msg.gameId);
+            if (gameIdsRef.current.includes(incomingGid) && onGameUpdateRef.current) {
+              onGameUpdateRef.current(msg.data, incomingGid);
               setLastSyncTime(new Date());
             }
           }
@@ -214,10 +234,10 @@ export function useLiveSync({
     };
   }, [connect]);
 
-  // Send subscription update when date or gameId changes
+  // Send subscription update when date or subscribed gameIds change
   useEffect(() => {
-    sendSubscription(gameId, date);
-  }, [gameId, date, sendSubscription]);
+    sendSubscription(normalizedGameIds, date);
+  }, [normalizedGameIdsKey, date, sendSubscription, normalizedGameIds]);
 
   return {
     isConnected,

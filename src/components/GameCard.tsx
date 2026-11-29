@@ -1,3 +1,4 @@
+import { Pin } from "lucide-react";
 import type { NHLGame } from "../types";
 import { STATE_COLORS, STATE_LABELS, TEAM_COLORS, getReadableTeamColor, getPeriodClockInfo } from "../utils/helpers";
 
@@ -6,9 +7,11 @@ interface GameCardProps {
   selected: boolean;
   onSelect: (game: NHLGame) => void;
   winProbability?: { homeProb: number; awayProb: number } | null;
+  pinned?: boolean;
+  onTogglePin?: (game: NHLGame) => void;
 }
 
-export function GameCard({ game, selected, onSelect, winProbability }: GameCardProps) {
+export function GameCard({ game, selected, onSelect, winProbability, pinned = false, onTogglePin }: GameCardProps) {
   const state = game.gameState;
   const isLive = state === "LIVE" || state === "CRIT";
   const isFinal = state === "FINAL" || state === "OFF" || state === "OVER";
@@ -101,20 +104,43 @@ export function GameCard({ game, selected, onSelect, winProbability }: GameCardP
   const homeTextColor = getReadableTeamColor(homeAbbr);
 
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(game)}
-      className={`game-card ${selected ? "selected" : ""} ${isLive ? "is-live" : isFinal ? "is-final" : "is-upcoming"}`}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(game);
+        }
+      }}
+      className={`game-card ${selected ? "selected" : ""} ${pinned ? "is-pinned" : ""} ${isLive ? "is-live" : isFinal ? "is-final" : "is-upcoming"}`}
     >
-      {/* Top Row: Status on Left, Scheduled Time / Time Remaining in Upper Right */}
+      {/* Top Row: Status Dot on Left, Scheduled Time / Time Remaining + Pin in Upper Right */}
       <div className="game-card-header">
-        <div className="game-card-status">
+        <div className="game-card-status" title={label} aria-label={label}>
           <span
             className={`status-dot ${isLive ? "pulse" : ""}`}
             style={{ background: color }}
           />
-          <span style={{ color }}>{label}</span>
         </div>
-        {renderCornerTime()}
+        <div className="game-card-header-right">
+          {renderCornerTime()}
+          {onTogglePin && (!isFinal || pinned) && (
+            <button
+              type="button"
+              className={`game-card-pin-btn ${pinned ? "pinned" : ""}`}
+              title={pinned ? "Unpin from Multi-Rink" : "Pin to Multi-Rink"}
+              aria-label={pinned ? `Unpin ${awayAbbr} at ${homeAbbr}` : `Pin ${awayAbbr} at ${homeAbbr} to Multi-Rink`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin(game);
+              }}
+            >
+              <Pin size={13} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Middle: Teams & Logos */}
@@ -138,26 +164,34 @@ export function GameCard({ game, selected, onSelect, winProbability }: GameCardP
         </span>
       </div>
 
-      {hasScore && (
-        <div className="game-card-score">
-          <span
-            className={awayLead ? "game-card-score-lead" : "game-card-score-trail"}
-            style={awayLead ? { color: awayTextColor } : undefined}
-          >
-            {awayScore}
-          </span>
-          <span className="game-card-score-sep">–</span>
-          <span
-            className={homeLead ? "game-card-score-lead" : "game-card-score-trail"}
-            style={homeLead ? { color: homeTextColor } : undefined}
-          >
-            {homeScore}
-          </span>
-        </div>
-      )}
+      <div className={`game-card-score ${!hasScore ? "is-upcoming-placeholder" : ""}`}>
+        {hasScore ? (
+          <>
+            <span
+              className={awayLead ? "game-card-score-lead" : "game-card-score-trail"}
+              style={awayLead ? { color: awayTextColor } : undefined}
+            >
+              {awayScore}
+            </span>
+            <span className="game-card-score-sep">–</span>
+            <span
+              className={homeLead ? "game-card-score-lead" : "game-card-score-trail"}
+              style={homeLead ? { color: homeTextColor } : undefined}
+            >
+              {homeScore}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="game-card-score-dash">–</span>
+            <span className="game-card-score-sep">·</span>
+            <span className="game-card-score-dash">–</span>
+          </>
+        )}
+      </div>
 
-      {/* Bottom: Integrated Win Probability Bar */}
-      {prob && (
+      {/* Bottom: Integrated Win Probability Bar (or uniform spacer on Final cards) */}
+      {prob ? (
         <div
           className="game-card-wp-footer"
           title={`Win Probability: ${awayAbbr} ${prob.awayProb}% · ${prob.homeProb}% ${homeAbbr}`}
@@ -177,7 +211,28 @@ export function GameCard({ game, selected, onSelect, winProbability }: GameCardP
             />
           </div>
         </div>
+      ) : (
+        <div className="game-card-wp-footer is-final-footer" aria-hidden="true">
+          <div className="game-card-wp-labels">
+            <span style={{ color: awayLead ? awayTextColor : "var(--text-tertiary)" }}>
+              {awayLead ? `${awayAbbr} WIN` : awayAbbr}
+            </span>
+            <span style={{ color: homeLead ? homeTextColor : "var(--text-tertiary)" }}>
+              {homeLead ? `${homeAbbr} WIN` : homeAbbr}
+            </span>
+          </div>
+          <div className="game-card-wp-track">
+            <div
+              className="game-card-wp-fill"
+              style={{ width: awayLead ? "100%" : "0%", backgroundColor: awayColor }}
+            />
+            <div
+              className="game-card-wp-fill"
+              style={{ width: homeLead ? "100%" : "0%", backgroundColor: homeColor }}
+            />
+          </div>
+        </div>
       )}
-    </button>
+    </div>
   );
 }

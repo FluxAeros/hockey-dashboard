@@ -43,6 +43,26 @@ export interface Shot {
   shot_type: string;
 }
 
+export interface PlayEvent {
+  id: number | string;
+  sortOrder: number;
+  type: string;
+  category: "goal" | "penalty" | "shot" | "hit" | "faceoff" | "turnover" | "stoppage" | "period" | "other" | string;
+  isKeyEvent: boolean;
+  period: number;
+  periodType?: string;
+  periodLabel: string;
+  timeInPeriod: string;
+  timeRemaining: string;
+  teamId?: number | null;
+  teamAbbr: string;
+  headline: string;
+  subtext?: string;
+  playerName?: string;
+  playerHeadshot?: string | null;
+  zoneCode?: string | null;
+}
+
 export interface GameStats {
   homeXG: number;
   awayXG: number;

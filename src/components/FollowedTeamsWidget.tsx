@@ -20,15 +20,36 @@ interface FollowedTeamsWidgetProps {
   isGameSelected?: boolean;
 }
 
+const FOLLOWED_HUB_STORAGE_KEY = "chelstatz_followed_hub_expanded";
+
 export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: FollowedTeamsWidgetProps) {
   const { user, favorites, toggleFavorite, openAuthModal } = useAuth();
   const navigate = useNavigate();
   const [feedData, setFeedData] = useState<TailoredFeedData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [isManuallyExpanded, setIsManuallyExpanded] = useState<boolean | null>(null);
+  const [isManuallyExpanded, setIsManuallyExpanded] = useState<boolean | null>(() => {
+    try {
+      const saved = localStorage.getItem(FOLLOWED_HUB_STORAGE_KEY);
+      if (saved === "true") return true;
+      if (saved === "false") return false;
+      return null;
+    } catch {
+      return null;
+    }
+  });
 
   // Auto-collapse when a game is selected, unless user manually toggled it
   const isCollapsed = isManuallyExpanded !== null ? !isManuallyExpanded : isGameSelected;
+
+  const handleToggleCollapse = useCallback(() => {
+    const nextExpanded = isCollapsed;
+    setIsManuallyExpanded(nextExpanded);
+    try {
+      localStorage.setItem(FOLLOWED_HUB_STORAGE_KEY, String(nextExpanded));
+    } catch {
+      // ignore storage errors
+    }
+  }, [isCollapsed]);
 
   const fetchFeed = useCallback(async () => {
     if (favorites.length === 0) {
@@ -149,7 +170,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
   return (
     <div className={`followed-hub ${isCollapsed ? 'followed-hub-collapsed' : ''}`}>
       <div className="followed-hub-header">
-        <div className="followed-hub-title-group" onClick={() => setIsManuallyExpanded(isCollapsed)} role="button" tabIndex={0}>
+        <div className="followed-hub-title-group" onClick={handleToggleCollapse} role="button" tabIndex={0}>
           <Star className="text-amber fill-amber" size={18} />
           <h2 className="followed-hub-title">
             {user ? `${user.username}'s Teams` : "Your Followed Teams"}
@@ -193,7 +214,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
             <button
               className="followed-hub-toggle-btn"
-              onClick={() => setIsManuallyExpanded(isCollapsed)}
+              onClick={handleToggleCollapse}
               title={isCollapsed ? "Expand Hub" : "Collapse Hub"}
               aria-label={isCollapsed ? "Expand Hub" : "Collapse Hub"}
             >

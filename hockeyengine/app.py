@@ -111,7 +111,8 @@ async def prime_standings_cache():
 class LiveSyncManager:
     """
     Coordinates real-time game and schedule subscriptions across connected clients.
-    Broadcasts live updates so all concurrent users see score changes and events simultaneously.
+    Supports single-game and multi-game ("RedZone") subscriptions over one WebSocket.
+    Broadcasts live updates so all concurrent users see score changes and play-by-play simultaneously.
     """
     def __init__(self):
         self.active_connections: Set[WebSocket] = set()
@@ -119,11 +120,14 @@ class LiveSyncManager:
         self.date_subscribers: Dict[str, Set[WebSocket]] = defaultdict(set)
         self.client_subscriptions: Dict[WebSocket, Dict[str, Any]] = {}
         self.send_locks: Dict[WebSocket, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._last_game_fingerprints: Dict[str, tuple] = {}
+        self._final_games: Set[str] = set()
+        self._sync_semaphore = asyncio.Semaphore(6)
 
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
         self.active_connections.add(websocket)
-        self.client_subscriptions[websocket] = {"game_id": None, "date": None}
+        self.client_subscriptions[websocket] = {"game_ids": set(), "date": None}
         self.send_locks[websocket] = asyncio.Lock()
 
     def disconnect(self, websocket: WebSocket):
@@ -131,11 +135,11 @@ class LiveSyncManager:
         self.send_locks.pop(websocket, None)
         sub = self.client_subscriptions.pop(websocket, None)
         if sub:
-            gid = sub.get("game_id")
-            if gid and gid in self.game_subscribers:
-                self.game_subscribers[gid].discard(websocket)
-                if not self.game_subscribers[gid]:
-                    del self.game_subscribers[gid]
+            for gid in sub.get("game_ids", set()):
+                if gid in self.game_subscribers:
+                    self.game_subscribers[gid].discard(websocket)
+                    if not self.game_subscribers[gid]:
+                        del self.game_subscribers[gid]
             dt = sub.get("date")
             if dt and dt in self.date_subscribers:
                 self.date_subscribers[dt].discard(websocket)
@@ -163,23 +167,37 @@ class LiveSyncManager:
         try:
             msg_type = data.get("type")
             if msg_type == "subscribe":
-                new_gid = str(data.get("gameId")) if data.get("gameId") else None
+                new_gids: Set[str] = set()
+                if isinstance(data.get("gameIds"), list):
+                    for g in data["gameIds"]:
+                        if g is not None and str(g).strip():
+                            new_gids.add(str(g))
+                if data.get("gameId") is not None and str(data.get("gameId")).strip():
+                    new_gids.add(str(data.get("gameId")))
+
                 new_date = str(data.get("date")) if data.get("date") else None
                 sub = self.client_subscriptions.get(websocket, {})
-                old_gid = sub.get("game_id")
+                old_gids: Set[str] = set(sub.get("game_ids", set()))
                 old_date = sub.get("date")
 
-                if old_gid and old_gid != new_gid:
-                    self.game_subscribers[old_gid].discard(websocket)
+                for removed_gid in old_gids - new_gids:
+                    if removed_gid in self.game_subscribers:
+                        self.game_subscribers[removed_gid].discard(websocket)
+                        if not self.game_subscribers[removed_gid]:
+                            del self.game_subscribers[removed_gid]
+
                 if old_date and old_date != new_date:
                     self.date_subscribers[old_date].discard(websocket)
+                    if not self.date_subscribers[old_date]:
+                        del self.date_subscribers[old_date]
 
-                if new_gid:
-                    self.game_subscribers[new_gid].add(websocket)
+                for gid in new_gids:
+                    self.game_subscribers[gid].add(websocket)
                 if new_date:
                     self.date_subscribers[new_date].add(websocket)
 
-                self.client_subscriptions[websocket] = {"game_id": new_gid, "date": new_date}
+                self.client_subscriptions[websocket] = {"game_ids": new_gids, "date": new_date}
+                print(f"[LiveSync] subscribe: date={new_date}, games={sorted(new_gids)}")
 
                 # Immediate response with current cached schedule data if available, otherwise sync in background
                 if new_date:
@@ -193,29 +211,32 @@ class LiveSyncManager:
                     else:
                         asyncio.create_task(self._sync_single_date(new_date))
 
-                # For game subscription, only send immediate data if shots are actually present.
-                # Otherwise trigger an async fetch and broadcast so we never push empty shots.
-                if new_gid:
-                    cached_game = cache.get(f"xg_{new_gid}") or get_cached_game(f"xg_{new_gid}")
-                    cached_box = cache.get(f"box_{new_gid}") or get_cached_game(f"box_{new_gid}")
+                # For newly subscribed games, immediately push cached data if it includes playByPlay, then trigger fresh sync
+                added_gids = new_gids - old_gids if old_gids else new_gids
+                for gid in added_gids:
+                    cached_game = cache.get(f"xg_{gid}") or get_cached_game(f"xg_{gid}")
+                    cached_box = cache.get(f"box_{gid}") or get_cached_game(f"box_{gid}")
                     active_clock = (cached_box.get("clock") if cached_box else None) or (cached_game.get("clock") if cached_game else None)
                     active_pdesc = (cached_box.get("periodDescriptor") if cached_box else None) or (cached_game.get("periodDescriptor") if cached_game else None)
-                    if cached_game and cached_game.get("shots"):
+                    has_cached_pbp = bool(cached_game and isinstance(cached_game.get("playByPlay"), list))
+                    if has_cached_pbp:
                         await self._safe_send(websocket, {
                             "type": "game_update",
-                            "gameId": new_gid,
+                            "gameId": gid,
                             "data": {
                                 "shots": cached_game.get("shots", []),
+                                "playByPlay": cached_game.get("playByPlay", []),
                                 "winProbability": cached_game.get("winProbability"),
                                 "gameState": cached_game.get("gameState") or (cached_box.get("gameState") if cached_box else "FUT"),
                                 "clock": active_clock,
                                 "periodDescriptor": active_pdesc,
+                                "timeouts": cached_game.get("timeouts"),
+                                "powerPlay": cached_game.get("powerPlay"),
                                 "boxscore": cached_box or {}
                             }
                         })
-                        asyncio.create_task(self._sync_single_game(new_gid))
-                    else:
-                        asyncio.create_task(self._sync_single_game(new_gid))
+                    if gid not in self._final_games or not has_cached_pbp:
+                        asyncio.create_task(self._sync_single_game(gid, force_broadcast=True))
             elif msg_type == "ping":
                 await self._safe_send(websocket, {"type": "pong"})
         except Exception as e:
@@ -233,17 +254,52 @@ class LiveSyncManager:
         except Exception:
             pass
 
-    async def _sync_single_game(self, game_id: str):
-        try:
-            payload = await fetch_game_live_payload(str(game_id), force_fresh=True)
-            if payload and payload.get("shots"):
-                await self.broadcast_to_game(str(game_id), {
-                    "type": "game_update",
-                    "gameId": str(game_id),
-                    "data": payload
-                })
-        except Exception:
-            pass
+    def _compute_fingerprint(self, payload: Dict[str, Any]) -> tuple:
+        pbp = payload.get("playByPlay") or []
+        top_play_id = pbp[0].get("id") if pbp else None
+        clock = payload.get("clock") or {}
+        box = payload.get("boxscore") or {}
+        home_t = box.get("homeTeam") or {}
+        away_t = box.get("awayTeam") or {}
+        return (
+            payload.get("gameState"),
+            top_play_id,
+            len(pbp),
+            len(payload.get("shots") or []),
+            clock.get("timeRemaining"),
+            clock.get("running"),
+            clock.get("inIntermission"),
+            home_t.get("score"),
+            away_t.get("score"),
+            home_t.get("sog"),
+            away_t.get("sog"),
+        )
+
+    async def _sync_single_game(self, game_id: str, force_broadcast: bool = False, light_mode: bool = False):
+        gid = str(game_id)
+        async with self._sync_semaphore:
+            try:
+                payload = await fetch_game_live_payload(gid, force_fresh=True, light_mode=light_mode)
+                if not payload:
+                    return
+                state = (payload.get("gameState") or "").upper()
+                if state in ["FINAL", "OFF", "OVER"]:
+                    self._final_games.add(gid)
+
+                fp = self._compute_fingerprint(payload)
+                prev_fp = self._last_game_fingerprints.get(gid)
+                if force_broadcast or fp != prev_fp:
+                    self._last_game_fingerprints[gid] = fp
+                    pbp_count = len(payload.get("playByPlay") or [])
+                    print(f"[LiveSync] broadcast game={gid} state={state} plays={pbp_count} subs={len(self.game_subscribers.get(gid, []))}")
+                    await self.broadcast_to_game(gid, {
+                        "type": "game_update",
+                        "gameId": gid,
+                        "data": payload
+                    })
+            except Exception as exc:
+                print(f"[LiveSync] Error syncing game {gid}: {exc}")
+                traceback.print_exc()
 
     async def broadcast_to_game(self, game_id: str, message: dict):
         gid = str(game_id)
@@ -262,43 +318,41 @@ class LiveSyncManager:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def start_sync_loop(self):
+        tick = 0
         while True:
             try:
-                await asyncio.sleep(6)
+                await asyncio.sleep(3)
                 if not self.active_connections:
                     continue
+                tick += 1
 
-                # 1. Sync schedule / game cards for active dates
-                dates_to_sync = set(self.date_subscribers.keys())
-                for dt in dates_to_sync:
-                    if not self.date_subscribers[dt]:
-                        continue
-                    try:
-                        sched = await fetch_schedule_with_scores(dt, force_fresh=True)
-                        if sched and "games" in sched:
-                            await self.broadcast_to_date(dt, {
-                                "type": "schedule_update",
-                                "date": dt,
-                                "games": sched.get("games", [])
-                            })
-                    except Exception:
-                        pass
+                # 1. Sync watched live games every 3 seconds in parallel (skip finalized games)
+                games_to_sync = [
+                    gid for gid, subs in list(self.game_subscribers.items())
+                    if subs and gid not in self._final_games
+                ]
+                if games_to_sync:
+                    # Fetch full boxscore periodically (every 10th tick = 30s), otherwise light pbp-only mode
+                    use_light = (tick % 10 != 0)
+                    await asyncio.gather(
+                        *(self._sync_single_game(gid, light_mode=use_light) for gid in games_to_sync),
+                        return_exceptions=True
+                    )
 
-                # 2. Sync watched live games
-                games_to_sync = set(self.game_subscribers.keys())
-                for gid in games_to_sync:
-                    if not self.game_subscribers[gid]:
-                        continue
-                    try:
-                        game_data = await fetch_game_live_payload(gid, force_fresh=True)
-                        if game_data:
-                            await self.broadcast_to_game(gid, {
-                                "type": "game_update",
-                                "gameId": gid,
-                                "data": game_data
-                            })
-                    except Exception:
-                        pass
+                # 2. Sync schedule / game cards every 12 seconds (every 4th tick)
+                if tick % 4 == 0:
+                    dates_to_sync = [dt for dt, subs in list(self.date_subscribers.items()) if subs]
+                    for dt in dates_to_sync:
+                        try:
+                            sched = await fetch_schedule_with_scores(dt, force_fresh=True)
+                            if sched and "games" in sched:
+                                await self.broadcast_to_date(dt, {
+                                    "type": "schedule_update",
+                                    "date": dt,
+                                    "games": sched.get("games", [])
+                                })
+                        except Exception:
+                            pass
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -311,13 +365,16 @@ live_sync_manager = LiveSyncManager()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     sync_task = asyncio.create_task(live_sync_manager.start_sync_loop())
+    push_watcher_task = asyncio.create_task(start_push_watcher_loop())
     asyncio.create_task(prime_standings_cache())
     yield
     sync_task.cancel()
-    try:
-        await sync_task
-    except asyncio.CancelledError:
-        pass
+    push_watcher_task.cancel()
+    for task in (sync_task, push_watcher_task):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
     global _http_client
     if _http_client and not _http_client.is_closed:
         await _http_client.aclose()
@@ -908,21 +965,304 @@ def estimate_game_win_prob(
         return None
 
 
-async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[str, Any]:
+def _format_zone_label(zone_code: Optional[str]) -> str:
+    if not zone_code:
+        return ""
+    z = str(zone_code).upper()
+    if z == "O":
+        return "Offensive Zone"
+    if z == "D":
+        return "Defensive Zone"
+    if z == "N":
+        return "Neutral Zone"
+    return ""
+
+
+def _format_period_label(period_num: int, period_type: str = "") -> str:
+    pt = (period_type or "").upper()
+    if pt == "SO" or period_num >= 5:
+        return "SO"
+    if pt == "OT" or period_num == 4:
+        return "OT"
+    return f"P{period_num}"
+
+
+def _format_period_ordinal(period_num: int, period_type: str = "") -> str:
+    pt = (period_type or "").upper()
+    if pt == "SO" or period_num >= 5:
+        return "Shootout"
+    if pt == "OT" or period_num == 4:
+        return "Overtime"
+    if period_num == 1:
+        return "1st Period"
+    if period_num == 2:
+        return "2nd Period"
+    if period_num == 3:
+        return "3rd Period"
+    return f"Period {period_num}"
+
+
+def _clean_reason(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    return str(raw).replace("-", " ").strip().title()
+
+
+def build_play_feed(
+    plays: List[Dict[str, Any]],
+    roster_map: Dict[int, Dict[str, Any]],
+    home_id: Optional[int],
+    home_abbr: str,
+    away_id: Optional[int],
+    away_abbr: str,
+) -> List[Dict[str, Any]]:
+    """
+    Convert raw NHL play-by-play events into an Apple Sports-style feed,
+    sorted with the most recent action at index 0.
+    """
+    feed: List[Dict[str, Any]] = []
+
+    def player_name(pid: Optional[int], fallback: str = "Player") -> str:
+        if not pid:
+            return fallback
+        info = roster_map.get(pid)
+        return info.get("name") or fallback if info else fallback
+
+    def player_headshot(pid: Optional[int]) -> Optional[str]:
+        if not pid:
+            return None
+        info = roster_map.get(pid)
+        return info.get("headshot") if info else f"https://assets.nhle.com/mugs/nhl/latest/{pid}.png"
+
+    for idx, play in enumerate(plays):
+        event_type = play.get("typeDescKey") or ""
+        if not event_type:
+            continue
+
+        details = play.get("details") or {}
+        pdesc = play.get("periodDescriptor") or {}
+        period_num = int(pdesc.get("number") or 1)
+        period_type = str(pdesc.get("periodType") or "REG")
+        period_label = _format_period_label(period_num, period_type)
+        period_ordinal = _format_period_ordinal(period_num, period_type)
+
+        time_in_period = play.get("timeInPeriod") or ""
+        time_remaining = play.get("timeRemaining") or ""
+        event_id = play.get("eventId") if play.get("eventId") is not None else idx
+        sort_order = play.get("sortOrder") if play.get("sortOrder") is not None else idx
+
+        owner_id = details.get("eventOwnerTeamId")
+        team_abbr = ""
+        if owner_id is not None:
+            if owner_id == home_id:
+                team_abbr = home_abbr
+            elif owner_id == away_id:
+                team_abbr = away_abbr
+
+        zone_label = _format_zone_label(details.get("zoneCode"))
+        shot_type = _clean_reason(details.get("shotType"))
+        headline = ""
+        subtext = ""
+        category = "other"
+        is_key = False
+        primary_pid: Optional[int] = None
+
+        if event_type == "goal":
+            category = "goal"
+            is_key = True
+            scorer_id = details.get("scoringPlayerId")
+            primary_pid = scorer_id
+            scorer = player_name(scorer_id, "Goal")
+            a1 = details.get("assist1PlayerId")
+            a2 = details.get("assist2PlayerId")
+            assists = [player_name(a) for a in (a1, a2) if a]
+            shot_str = f" ({shot_type.lower()} shot)" if shot_type else ""
+            headline = f"GOAL — {scorer} scores{shot_str}"
+            parts = []
+            if assists:
+                parts.append(f"Assists: {', '.join(assists)}")
+            else:
+                parts.append("Unassisted")
+            a_sc = details.get("awayScore")
+            h_sc = details.get("homeScore")
+            if a_sc is not None and h_sc is not None and away_abbr and home_abbr:
+                parts.append(f"{away_abbr} {a_sc} – {h_sc} {home_abbr}")
+            subtext = " · ".join(parts)
+
+        elif event_type == "faceoff":
+            category = "faceoff"
+            winner_id = details.get("winningPlayerId")
+            loser_id = details.get("losingPlayerId")
+            primary_pid = winner_id
+            winner = player_name(winner_id)
+            if loser_id:
+                loser = player_name(loser_id)
+                headline = f"{winner} won faceoff vs {loser}"
+            else:
+                headline = f"{winner} won faceoff"
+            subtext = zone_label
+
+        elif event_type == "shot-on-goal":
+            category = "shot"
+            shooter_id = details.get("shootingPlayerId")
+            goalie_id = details.get("goalieInNetId")
+            primary_pid = shooter_id
+            shooter = player_name(shooter_id)
+            shot_lbl = f"{shot_type.lower()} shot" if shot_type else "shot"
+            if goalie_id:
+                goalie = player_name(goalie_id)
+                headline = f"{shooter} {shot_lbl} saved by {goalie}"
+            else:
+                headline = f"{shooter} {shot_lbl} on goal"
+            subtext = zone_label
+
+        elif event_type == "missed-shot":
+            category = "shot"
+            shooter_id = details.get("shootingPlayerId")
+            primary_pid = shooter_id
+            shooter = player_name(shooter_id)
+            reason = _clean_reason(details.get("reason")).lower()
+            shot_lbl = f"{shot_type.lower()} shot" if shot_type else "shot"
+            headline = f"{shooter} missed {shot_lbl}" + (f" ({reason})" if reason else "")
+            subtext = zone_label
+
+        elif event_type == "blocked-shot":
+            category = "shot"
+            blocker_id = details.get("blockingPlayerId")
+            shooter_id = details.get("shootingPlayerId")
+            primary_pid = blocker_id or shooter_id
+            blocker = player_name(blocker_id)
+            shooter = player_name(shooter_id)
+            if blocker_id and shooter_id:
+                headline = f"{blocker} blocked shot by {shooter}"
+            elif blocker_id:
+                headline = f"{blocker} blocked shot"
+            else:
+                headline = f"{shooter} shot blocked"
+            subtext = zone_label
+
+        elif event_type == "hit":
+            category = "hit"
+            hitter_id = details.get("hittingPlayerId")
+            hittee_id = details.get("hitteePlayerId")
+            primary_pid = hitter_id
+            hitter = player_name(hitter_id)
+            if hittee_id:
+                headline = f"{hitter} hit {player_name(hittee_id)}"
+            else:
+                headline = f"{hitter} delivered a hit"
+            subtext = zone_label
+
+        elif event_type == "penalty":
+            category = "penalty"
+            is_key = True
+            comm_id = details.get("committedByPlayerId") or details.get("servedByPlayerId")
+            drawn_id = details.get("drawnByPlayerId")
+            primary_pid = comm_id
+            infraction = _clean_reason(details.get("descKey") or "penalty")
+            duration = details.get("duration") or 2
+            if comm_id:
+                headline = f"{player_name(comm_id)} — {duration} min {infraction}"
+            else:
+                headline = f"{team_abbr or 'Team'} bench penalty — {duration} min {infraction}"
+            parts = []
+            if drawn_id:
+                parts.append(f"Drawn by {player_name(drawn_id)}")
+            if zone_label:
+                parts.append(zone_label)
+            subtext = " · ".join(parts)
+
+        elif event_type == "takeaway":
+            category = "turnover"
+            pid = details.get("playerId")
+            primary_pid = pid
+            headline = f"{player_name(pid)} takeaway"
+            subtext = zone_label
+
+        elif event_type == "giveaway":
+            category = "turnover"
+            pid = details.get("playerId")
+            primary_pid = pid
+            headline = f"{player_name(pid)} giveaway"
+            subtext = zone_label
+
+        elif event_type == "stoppage":
+            category = "stoppage"
+            r1 = _clean_reason(details.get("reason"))
+            r2 = _clean_reason(details.get("secondaryReason"))
+            reason_text = f"{r1} ({r2})" if (r1 and r2 and r1.lower() != r2.lower()) else (r1 or r2 or "Whistle")
+            headline = f"Play stopped — {reason_text}"
+
+        elif event_type == "delayed-penalty":
+            category = "penalty"
+            is_key = True
+            headline = f"Delayed penalty on {team_abbr or 'team'}"
+
+        elif event_type == "period-start":
+            category = "period"
+            is_key = True
+            headline = f"Start of {period_ordinal}"
+
+        elif event_type == "period-end":
+            category = "period"
+            is_key = True
+            headline = f"End of {period_ordinal}"
+
+        elif event_type == "game-end":
+            category = "period"
+            is_key = True
+            headline = "End of Game"
+
+        elif event_type == "shootout-complete":
+            category = "period"
+            is_key = True
+            headline = "Shootout Complete"
+
+        else:
+            headline = _clean_reason(event_type)
+            subtext = zone_label
+
+        feed.append({
+            "id": event_id,
+            "sortOrder": sort_order,
+            "type": event_type,
+            "category": category,
+            "isKeyEvent": is_key,
+            "period": period_num,
+            "periodType": period_type,
+            "periodLabel": period_label,
+            "timeInPeriod": time_in_period,
+            "timeRemaining": time_remaining,
+            "teamId": owner_id,
+            "teamAbbr": team_abbr,
+            "headline": headline,
+            "subtext": subtext,
+            "playerName": player_name(primary_pid, "") if primary_pid else "",
+            "playerHeadshot": player_headshot(primary_pid),
+            "zoneCode": details.get("zoneCode"),
+        })
+
+    # Most recent action at the top
+    feed.sort(key=lambda item: (item["sortOrder"], item["id"]), reverse=True)
+    return feed
+
+
+async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mode: bool = False) -> Dict[str, Any]:
     pbp_key = f"xg_{gid}"
     box_key = f"box_{gid}"
 
     if not force_fresh:
-        # Check SQLite for finished game
+        # Check SQLite for finished game (only use if it already includes playByPlay)
         persistent_pbp = get_cached_game(pbp_key)
         persistent_box = get_cached_game(box_key)
-        if persistent_pbp and len(persistent_pbp.get("shots", [])) > 0:
+        if persistent_pbp and len(persistent_pbp.get("shots", [])) > 0 and "playByPlay" in persistent_pbp:
             return {
                 "shots": persistent_pbp.get("shots", []),
+                "playByPlay": persistent_pbp.get("playByPlay", []),
                 "winProbability": persistent_pbp.get("winProbability"),
                 "gameState": persistent_pbp.get("gameState", "FINAL"),
-                "clock": persistent_box.get("clock") if persistent_box else None,
-                "periodDescriptor": persistent_box.get("periodDescriptor") if persistent_box else None,
+                "clock": persistent_box.get("clock") if persistent_box else persistent_pbp.get("clock"),
+                "periodDescriptor": persistent_box.get("periodDescriptor") if persistent_box else persistent_pbp.get("periodDescriptor"),
                 "timeouts": persistent_pbp.get("timeouts", {"homeRemaining": 1, "awayRemaining": 1}),
                 "powerPlay": persistent_pbp.get("powerPlay") or {"hasPowerPlay": False, "advantage": "5-on-5", "ppTeamAbbr": "", "shortHandedTeamAbbr": ""},
                 "boxscore": persistent_box or {}
@@ -930,13 +1270,14 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
 
         cached_pbp = cache.get(pbp_key)
         cached_box = cache.get(box_key)
-        if cached_pbp and cached_box:
+        if cached_pbp and cached_box and "playByPlay" in cached_pbp:
             return {
                 "shots": cached_pbp.get("shots", []),
+                "playByPlay": cached_pbp.get("playByPlay", []),
                 "winProbability": cached_pbp.get("winProbability"),
                 "gameState": cached_pbp.get("gameState", "FUT"),
-                "clock": cached_box.get("clock"),
-                "periodDescriptor": cached_box.get("periodDescriptor"),
+                "clock": cached_box.get("clock") or cached_pbp.get("clock"),
+                "periodDescriptor": cached_box.get("periodDescriptor") or cached_pbp.get("periodDescriptor"),
                 "timeouts": cached_pbp.get("timeouts", {"homeRemaining": 1, "awayRemaining": 1}),
                 "powerPlay": cached_pbp.get("powerPlay") or {"hasPowerPlay": False, "advantage": "5-on-5", "ppTeamAbbr": "", "shortHandedTeamAbbr": ""},
                 "boxscore": cached_box
@@ -945,31 +1286,61 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
     pbp_url = f"https://api-web.nhle.com/v1/gamecenter/{gid}/play-by-play"
     box_url = f"https://api-web.nhle.com/v1/gamecenter/{gid}/boxscore"
 
-    pbp_res, box_res = await asyncio.gather(
-        nhl_get(pbp_url),
-        nhl_get(box_url),
-        return_exceptions=True
-    )
+    cached_box_existing = cache.get(box_key) or get_cached_game(box_key)
+    fetch_box = (not light_mode) or (cached_box_existing is None)
 
-    box_data = {}
-    game_state = "FUT"
-    if not isinstance(box_res, Exception) and box_res.status_code == 200:
+    if fetch_box:
+        pbp_res, box_res = await asyncio.gather(
+            nhl_get(pbp_url),
+            nhl_get(box_url),
+            return_exceptions=True
+        )
+    else:
+        pbp_res = await nhl_get(pbp_url)
+        box_res = None
+
+    box_data = dict(cached_box_existing) if isinstance(cached_box_existing, dict) else {}
+    game_state = box_data.get("gameState", "FUT")
+    if box_res is not None and not isinstance(box_res, Exception) and box_res.status_code == 200:
         box_data = fix_double_encoding(box_res.json())
         game_state = box_data.get("gameState", "FUT")
-        ttl = 8 if game_state in ["LIVE", "CRIT"] else 60
+        ttl = 5 if game_state in ["LIVE", "CRIT"] else 60
         cache.set(box_key, box_data, ttl=ttl)
         if game_state in ["FINAL", "OFF"] and (box_data.get("boxscore") or box_data.get("playerByGameStats")):
             save_cached_game(box_key, game_state, box_data)
 
     processed_shots = []
+    play_feed = []
     win_prob = None
     timeouts_data = {"homeRemaining": 1, "awayRemaining": 1}
     power_play_data = {"hasPowerPlay": False, "advantage": "5-on-5", "ppTeamAbbr": "", "shortHandedTeamAbbr": ""}
 
     if not isinstance(pbp_res, Exception) and pbp_res.status_code == 200:
-        pbp_data = pbp_res.json()
+        pbp_data = fix_double_encoding(pbp_res.json())
         game_state = pbp_data.get("gameState", game_state)
         plays = pbp_data.get('plays', [])
+
+        # Keep box_data score, SOG, clock & gameState fresh directly from play-by-play in light_mode
+        if isinstance(pbp_data.get("homeTeam"), dict):
+            if not isinstance(box_data.get("homeTeam"), dict):
+                box_data["homeTeam"] = {}
+            box_data["homeTeam"].update({
+                k: v for k, v in pbp_data["homeTeam"].items()
+                if k in ("id", "abbrev", "name", "placeName", "commonName", "score", "sog")
+            })
+        if isinstance(pbp_data.get("awayTeam"), dict):
+            if not isinstance(box_data.get("awayTeam"), dict):
+                box_data["awayTeam"] = {}
+            box_data["awayTeam"].update({
+                k: v for k, v in pbp_data["awayTeam"].items()
+                if k in ("id", "abbrev", "name", "placeName", "commonName", "score", "sog")
+            })
+        if pbp_data.get("clock"):
+            box_data["clock"] = pbp_data["clock"]
+        if pbp_data.get("periodDescriptor"):
+            box_data["periodDescriptor"] = pbp_data["periodDescriptor"]
+        box_data["gameState"] = game_state
+
         processed_shots = process_game_plays(plays)
 
         if processed_shots and model:
@@ -1004,8 +1375,8 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
 
         pbp_clock = pbp_data.get("clock")
         pbp_period = pbp_data.get("periodDescriptor")
-        clock = box_data.get("clock") or pbp_clock
-        period_descriptor = box_data.get("periodDescriptor") or pbp_period
+        clock = pbp_clock or box_data.get("clock")
+        period_descriptor = pbp_period or box_data.get("periodDescriptor")
 
         # Parse timeouts
         home_timeout_used = False
@@ -1040,6 +1411,16 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
                     "positionCode": r.get("positionCode"),
                     "headshot": headshot
                 }
+
+        # Build Apple Sports-style live play-by-play feed (most recent at top)
+        play_feed = build_play_feed(
+            plays=plays,
+            roster_map=roster_map,
+            home_id=home_id,
+            home_abbr=home_abbr,
+            away_id=away_id,
+            away_abbr=away_abbr,
+        )
 
         # Parse manpower & active power play / penalty
         # Scan backwards for the most recent play with a valid 4-digit situationCode
@@ -1167,6 +1548,7 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
 
         pbp_result = fix_double_encoding({
             "shots": processed_shots,
+            "playByPlay": play_feed,
             "winProbability": win_prob,
             "gameState": game_state,
             "clock": clock,
@@ -1175,10 +1557,10 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
             "powerPlay": power_play_data
         })
 
-        ttl = 8 if game_state in ["LIVE", "CRIT"] else 60
+        ttl = 3 if game_state in ["LIVE", "CRIT"] else 60
         cache.set(pbp_key, pbp_result, ttl=ttl)
 
-        if game_state in ["FINAL", "OFF"] and len(processed_shots) > 0:
+        if game_state in ["FINAL", "OFF", "OVER"] and (len(processed_shots) > 0 or len(play_feed) > 0):
             save_cached_game(pbp_key, game_state, pbp_result)
     else:
         clock = box_data.get("clock")
@@ -1189,23 +1571,21 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False) -> Dict[s
         b_home = box_data.get("homeTeam") or {}
         b_away_abbr = b_away.get("abbrev") or ""
         b_home_abbr = b_home.get("abbrev") or ""
-        if b_away_abbr and b_home_abbr:
-            p_num = (period_descriptor or {}).get("number")
-            p_time = (clock or {}).get("timeRemaining") or ""
-            p_lbl = f"P{p_num} {p_time}".strip() if p_num else p_time
+        if b_away_abbr and b_home_abbr and play_feed:
             asyncio.create_task(
-                dispatch_goal_push_if_scored(
+                dispatch_feed_event_pushes(
                     gid,
                     b_away_abbr,
                     b_home_abbr,
                     int(b_away.get("score") or 0),
                     int(b_home.get("score") or 0),
-                    p_lbl,
+                    play_feed,
                 )
             )
 
     return {
         "shots": processed_shots,
+        "playByPlay": play_feed,
         "winProbability": win_prob,
         "gameState": game_state,
         "clock": clock,
@@ -1331,18 +1711,21 @@ async def websocket_live_endpoint(websocket: WebSocket):
 async def get_live_game_xg(game_id: str):
     gid = str(game_id)
     persistent_cached = get_cached_game(f"xg_{gid}")
-    if persistent_cached and len(persistent_cached.get("shots", [])) > 0:
+    if persistent_cached and len(persistent_cached.get("shots", [])) > 0 and "playByPlay" in persistent_cached:
         return persistent_cached
 
     cached = cache.get(f"xg_{gid}")
-    if cached:
+    if cached and "playByPlay" in cached:
         return cached
 
     payload = await fetch_game_live_payload(gid)
     res = {
         "shots": payload["shots"],
+        "playByPlay": payload.get("playByPlay", []),
         "winProbability": payload["winProbability"],
         "gameState": payload["gameState"],
+        "clock": payload.get("clock"),
+        "periodDescriptor": payload.get("periodDescriptor"),
         "timeouts": payload.get("timeouts"),
         "powerPlay": payload.get("powerPlay")
     }
@@ -1601,13 +1984,15 @@ from db import (
     delete_push_subscription,
     get_push_subscriptions_for_teams,
     get_push_subscription_by_endpoint,
+    get_all_push_subscription_teams,
 )
 
 VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
 VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "")
 VAPID_CLAIMS_EMAIL = os.environ.get("VAPID_CLAIMS_EMAIL", "mailto:alerts@chelstatz.app")
 
-_LAST_NOTIFIED_SCORES: Dict[str, tuple] = {}
+_SEEN_PUSH_EVENT_IDS: Dict[str, Set[str]] = {}
+_PUSH_EVENT_TYPES = {"goal", "period-start"}
 
 
 class PushSubscribeRequest(BaseModel):
@@ -1648,46 +2033,125 @@ def _send_web_push(sub: Dict[str, Any], payload: Dict[str, Any]) -> bool:
         return False
 
 
-async def dispatch_goal_push_if_scored(
+async def dispatch_feed_event_pushes(
     game_id: str,
     away_abbr: str,
     home_abbr: str,
     away_score: int,
     home_score: int,
-    period_label: str = "",
+    play_feed: List[Dict[str, Any]],
 ) -> None:
-    """Compare against last known score for a live game and push goal alerts to subscribers."""
+    """
+    Detect newly arrived goal and period-start entries in play_feed and push rich
+    notifications containing the feed details to subscribers following either team.
+    """
     gid = str(game_id)
-    prev = _LAST_NOTIFIED_SCORES.get(gid)
-    _LAST_NOTIFIED_SCORES[gid] = (away_score, home_score)
-    if prev is None:
+    relevant_plays = [p for p in play_feed if p.get("type") in _PUSH_EVENT_TYPES]
+    current_ids = {f"{p.get('type')}:{p.get('id')}" for p in relevant_plays}
+
+    # First time seeing this game: seed seen IDs so we don't spam past plays
+    if gid not in _SEEN_PUSH_EVENT_IDS:
+        _SEEN_PUSH_EVENT_IDS[gid] = current_ids
         return
 
-    prev_away, prev_home = prev
-    scoring_team = None
-    if home_score > prev_home:
-        scoring_team = home_abbr
-    elif away_score > prev_away:
-        scoring_team = away_abbr
+    seen = _SEEN_PUSH_EVENT_IDS[gid]
+    new_plays = [
+        p for p in reversed(relevant_plays)
+        if f"{p.get('type')}:{p.get('id')}" not in seen
+    ]
+    seen.update(current_ids)
 
-    if not scoring_team:
+    if not new_plays:
         return
 
     subs = get_push_subscriptions_for_teams([away_abbr, home_abbr])
     if not subs:
         return
 
-    payload = {
-        "title": f"🚨 GOAL! {scoring_team} scores!",
-        "body": f"{away_abbr} {away_score} – {home_score} {home_abbr}" + (f" · {period_label}" if period_label else ""),
-        "icon": "/pwa-192x192.png",
-        "badge": "/favicon-32x32.png",
-        "tag": f"goal-{gid}-{away_score}-{home_score}",
-        "url": "/",
-    }
+    for play in new_plays:
+        ev_type = play.get("type")
+        ev_id = play.get("id")
+        headline = play.get("headline") or ""
+        subtext = play.get("subtext") or ""
+        period_lbl = play.get("periodLabel") or ""
+        time_rem = play.get("timeRemaining") or ""
+        clock_part = f"{period_lbl} {time_rem}".strip()
 
-    for sub in subs:
-        await asyncio.to_thread(_send_web_push, sub, payload)
+        if ev_type == "goal":
+            title = headline or f"GOAL — {away_abbr} @ {home_abbr}"
+            body_parts = []
+            if subtext:
+                body_parts.append(subtext)
+            else:
+                body_parts.append(f"{away_abbr} {away_score} – {home_score} {home_abbr}")
+            if clock_part:
+                body_parts.append(clock_part)
+            body = " · ".join(body_parts)
+        elif ev_type == "period-start":
+            title = f"{away_abbr} @ {home_abbr} · {headline}"
+            if int(play.get("period") or 1) == 1 and away_score == 0 and home_score == 0:
+                body = "Puck drop! Game is underway."
+            else:
+                body = f"Score: {away_abbr} {away_score} – {home_score} {home_abbr}"
+        else:
+            continue
+
+        payload = {
+            "title": title,
+            "body": body,
+            "icon": "/pwa-192x192.png",
+            "badge": "/favicon-32x32.png",
+            "tag": f"chelstatz-event-{gid}-{ev_id}",
+            "url": "/",
+        }
+        print(f"[Push] Dispatching {ev_type} alert for game={gid} to {len(subs)} subscriber(s): {title}")
+        for sub in subs:
+            await asyncio.to_thread(_send_web_push, sub, payload)
+
+
+async def start_push_watcher_loop():
+    """
+    Background poller for Web Push subscribers so followed-team goal & period-start
+    alerts fire even when no browser tab is actively viewing that game.
+    """
+    while True:
+        try:
+            await asyncio.sleep(15)
+            if not (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY):
+                continue
+
+            has_subs, watch_all, sub_teams = get_all_push_subscription_teams()
+            if not has_subs:
+                continue
+
+            today = datetime.now().strftime("%Y-%m-%d")
+            sched = await fetch_schedule_with_scores(today, force_fresh=False)
+            games = (sched or {}).get("games") or []
+
+            live_targets = []
+            for g in games:
+                state = (g.get("gameState") or "").upper()
+                if state not in ("LIVE", "CRIT"):
+                    continue
+                gid = str(g.get("id"))
+                # Skip games already polled every 3s by an active WebSocket subscriber
+                if live_sync_manager.game_subscribers.get(gid):
+                    continue
+                away_abbr = (g.get("awayTeam") or {}).get("abbrev", "").upper()
+                home_abbr = (g.get("homeTeam") or {}).get("abbrev", "").upper()
+                if watch_all or (away_abbr in sub_teams) or (home_abbr in sub_teams):
+                    live_targets.append(gid)
+
+            if live_targets:
+                await asyncio.gather(
+                    *(fetch_game_live_payload(gid, force_fresh=True, light_mode=True) for gid in live_targets),
+                    return_exceptions=True
+                )
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            print(f"[PushWatcher] Error: {exc}")
+            await asyncio.sleep(5)
 
 
 @app.get("/push/vapid-public-key")
@@ -1738,7 +2202,7 @@ async def send_test_push(req: PushEndpointRequest):
         _send_web_push,
         sub,
         {
-            "title": "🚨 GOAL! Test Alert",
+            "title": "GOAL — Test Alert",
             "body": "Chel Statz goal notifications are working on your device!",
             "icon": "/pwa-192x192.png",
             "badge": "/favicon-32x32.png",

@@ -440,6 +440,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
+  cursor: pointer;
 }
 
 .game-card:hover {
@@ -8205,5 +8206,779 @@
   .mobile-profile-btn {
     top: calc(1.25rem + env(safe-area-inset-top));
     right: max(1.25rem, env(safe-area-inset-right));
+  }
+}
+
+
+/* =========================================
+   Play-by-Play Live Feed (Apple Sports Style)
+   ========================================= */
+.pbp-feed-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 1rem;
+  padding: 1.15rem 1.25rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.pbp-feed-card.is-compact {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+  gap: 0.5rem;
+}
+
+.pbp-feed-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.pbp-feed-title-group {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.pbp-live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.pbp-live-dot.is-live {
+  background: #22c55e;
+  box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.22);
+  animation: pulse 1.8s infinite;
+}
+
+.pbp-live-dot.is-final {
+  background: #64748b;
+}
+
+.pbp-feed-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pbp-count-badge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+}
+
+.pbp-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  border-radius: 999px;
+  padding: 0.2rem;
+}
+
+.pbp-filter-pill {
+  padding: 0.3rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: all 0.15s ease;
+}
+
+.pbp-filter-pill:hover {
+  color: var(--text-primary);
+}
+
+.pbp-filter-pill.active {
+  background: var(--accent-primary);
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.pbp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+.pbp-list.is-compact {
+  max-height: 290px;
+  gap: 0.35rem;
+}
+
+.pbp-item {
+  display: grid;
+  grid-template-columns: 58px 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.7rem;
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid var(--border-secondary);
+  border-left: 3px solid var(--pbp-team-color, #64748b);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.pbp-list.is-compact .pbp-item {
+  grid-template-columns: 48px 22px minmax(0, 1fr);
+  gap: 0.5rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 0.55rem;
+}
+
+.pbp-item.is-latest {
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.35);
+}
+
+.pbp-item.is-goal {
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.14), rgba(255, 255, 255, 0.75));
+  border-color: rgba(34, 197, 94, 0.45);
+  border-left-width: 4px;
+}
+
+.pbp-item.is-penalty {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(255, 255, 255, 0.72));
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.pbp-item.is-period {
+  background: var(--bg-tertiary);
+  border-left-color: var(--accent-primary);
+}
+
+.pbp-time-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.15;
+}
+
+.pbp-period-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+}
+
+.pbp-clock-tag {
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.pbp-list.is-compact .pbp-clock-tag {
+  font-size: 0.72rem;
+}
+
+.pbp-icon-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pbp-team-logo {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.pbp-list.is-compact .pbp-team-logo {
+  width: 20px;
+  height: 20px;
+}
+
+.pbp-icon-fallback {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pbp-content-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.pbp-headline-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.pbp-category-icon {
+  color: var(--pbp-team-text, var(--accent-primary));
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.pbp-headline {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.pbp-list.is-compact .pbp-headline {
+  font-size: 0.79rem;
+}
+
+.pbp-item.is-goal .pbp-headline {
+  font-weight: 700;
+  color: #14532d;
+}
+
+.pbp-latest-badge {
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #ffffff;
+  background: var(--accent-primary);
+  padding: 0.08rem 0.4rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.pbp-subtext {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.pbp-list.is-compact .pbp-subtext {
+  font-size: 0.7rem;
+}
+
+.pbp-empty-state {
+  text-align: center;
+  padding: 1.5rem 1rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.35);
+  border-radius: 0.75rem;
+  border: 1px dashed var(--border-primary);
+}
+
+.pbp-footer-actions {
+  display: flex;
+  justify-content: center;
+  padding-top: 0.25rem;
+}
+
+.pbp-expand-btn {
+  font-size: 0.8rem;
+  padding: 0.4rem 0.9rem;
+}
+
+/* =========================================
+   GameCard Pin Button & RedZone Toggle
+   ========================================= */
+.game-card-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.game-card-pin-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid transparent;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.game-card-pin-btn:hover {
+  color: var(--accent-primary);
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.3);
+}
+
+.game-card-pin-btn.pinned {
+  color: #ffffff;
+  background: #dc2626;
+  border-color: #b91c1c;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.35);
+}
+
+.game-card.is-pinned {
+  box-shadow: 0 0 0 1.5px rgba(220, 38, 38, 0.45), var(--shadow-sm);
+}
+
+.section-title-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.redzone-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #991b1b;
+  background: rgba(220, 38, 38, 0.1);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  transition: all 0.18s ease;
+}
+
+.redzone-mode-toggle:hover {
+  background: rgba(220, 38, 38, 0.18);
+}
+
+.redzone-mode-toggle.active {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #b91c1c;
+  box-shadow: 0 3px 10px rgba(220, 38, 38, 0.3);
+}
+
+.redzone-count-pill {
+  font-size: 0.7rem;
+  font-weight: 800;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+/* =========================================
+   RedZone Multi-Game Pinned Grid
+   ========================================= */
+.redzone-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.redzone-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.85rem 1.1rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 0.9rem;
+}
+
+.redzone-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.redzone-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  background: #dc2626;
+}
+
+.redzone-heading {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.redzone-sync-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.14);
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+}
+
+.redzone-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.redzone-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  padding: 0.4rem 0.8rem;
+}
+
+.redzone-empty-state {
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-primary);
+  border-radius: 1rem;
+  padding: 2.25rem 1.5rem;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.redzone-empty-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.redzone-empty-sub {
+  max-width: 480px;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.redzone-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+
+.redzone-grid.count-1 {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 900px) {
+  .redzone-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.redzone-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: 1rem;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-md);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.redzone-card.is-hot {
+  border-color: rgba(220, 38, 38, 0.65);
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.16), var(--shadow-md);
+}
+
+.redzone-scoreboard {
+  padding: 0.85rem 1rem 0.7rem;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.68), rgba(235, 242, 249, 0.9));
+  border-bottom: 1px solid var(--border-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.redzone-card-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.redzone-status-cluster {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.redzone-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.redzone-clock-pill.live {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.redzone-clock-pill.intermission {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.redzone-digits {
+  font-variant-numeric: tabular-nums;
+}
+
+.redzone-sep {
+  opacity: 0.6;
+}
+
+.redzone-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+}
+
+.redzone-alert-pill.pp {
+  background: rgba(245, 158, 11, 0.2);
+  color: #92400e;
+}
+
+.redzone-alert-pill.crunch {
+  background: rgba(220, 38, 38, 0.18);
+  color: #991b1b;
+}
+
+.redzone-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.redzone-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 0.45rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  background: rgba(15, 23, 42, 0.05);
+  transition: all 0.15s ease;
+}
+
+.redzone-icon-btn:hover {
+  color: var(--accent-primary);
+  background: rgba(2, 132, 199, 0.12);
+}
+
+.redzone-icon-btn.unpin:hover {
+  color: #dc2626;
+  background: rgba(220, 38, 38, 0.12);
+}
+
+.redzone-matchup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.redzone-team-side {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.redzone-team-side.home {
+  justify-content: flex-end;
+}
+
+.redzone-team-logo {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.redzone-team-meta {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.redzone-team-meta.home {
+  align-items: flex-end;
+}
+
+.redzone-team-abbr {
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.redzone-team-sog {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.redzone-score-val {
+  font-size: 1.65rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  margin-left: auto;
+}
+
+.redzone-team-side.home .redzone-score-val {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.redzone-score-divider {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-tertiary);
+}
+
+.redzone-wp-bar {
+  display: flex;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-tertiary);
+}
+
+.redzone-wp-fill {
+  height: 100%;
+  transition: width 0.35s ease;
+}
+
+.redzone-feed-wrap {
+  padding: 0.7rem 0.8rem 0.85rem;
+  background: rgba(216, 228, 240, 0.35);
+  flex: 1;
+}
+
+
+/* =========================================
+   Selected Game Transition Stage
+   ========================================= */
+.selected-game-stage,
+.selected-game-lower {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+
+/* =========================================
+   Compact Intermission Divider Fix
+   ========================================= */
+.scoreboard-divider {
+  min-width: 128px;
+  max-width: 156px;
+  flex-shrink: 0;
+}
+
+.scoreboard-clock-hub,
+.scoreboard-clock-hub.is-intermission {
+  min-width: 124px;
+  max-width: 152px;
+  width: 100%;
+  padding: 0.48rem 0.65rem;
+}
+
+.intermission-hub-content {
+  width: 100%;
+}
+
+.intermission-time-left {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.next-period-alert {
+  font-size: 0.7rem;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: center;
+  justify-content: center;
+  max-width: 100%;
+}
+
+
+/* =========================================
+   Uniform Game Card Height & Slot Alignment
+   ========================================= */
+.game-card {
+  min-height: 144px;
+}
+
+.game-card-score {
+  min-height: 1.45rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.game-card-score.is-upcoming-placeholder {
+  opacity: 0.42;
+}
+
+.game-card-score-dash {
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+
+.game-card-wp-footer {
+  margin-top: auto;
+}
+
+.game-card-wp-footer.is-final-footer {
+  opacity: 0.82;
+}
+
+@media (max-width: 520px) {
+  .game-card {
+    min-height: 126px;
   }
 }
