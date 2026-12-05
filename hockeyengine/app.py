@@ -367,6 +367,8 @@ async def lifespan(app: FastAPI):
     sync_task = asyncio.create_task(live_sync_manager.start_sync_loop())
     push_watcher_task = asyncio.create_task(start_push_watcher_loop())
     asyncio.create_task(prime_standings_cache())
+    asyncio.create_task(_refresh_injuries_if_stale())
+    asyncio.create_task(_refresh_news_if_stale())
     yield
     sync_task.cancel()
     push_watcher_task.cancel()
@@ -2328,12 +2330,18 @@ async def get_team_coach(team_abbr: str):
                 last_game_date = latest.get("gameDate")
                 is_home = (latest.get("homeTeam") or {}).get("abbrev") == abbr
                 if gid:
-                    rr_res = await nhl_get(f"https://api-web.nhle.com/v1/gamecenter/{gid}/right-rail")
-                    if rr_res.status_code == 200:
-                        rr = fix_double_encoding(rr_res.json())
-                        gi = rr.get("gameInfo") or {}
-                        side = "homeTeam" if is_home else "awayTeam"
-                        coach_name = ((gi.get(side) or {}).get("headCoach") or {}).get("default")
+                    try:
+                        rr_res = await asyncio.wait_for(
+                            nhl_get(f"https://api-web.nhle.com/v1/gamecenter/{gid}/right-rail"),
+                            timeout=6.0,
+                        )
+                        if rr_res.status_code == 200:
+                            rr = fix_double_encoding(rr_res.json())
+                            gi = rr.get("gameInfo") or {}
+                            side = "homeTeam" if is_home else "awayTeam"
+                            coach_name = ((gi.get(side) or {}).get("headCoach") or {}).get("default")
+                    except Exception as e:
+                        print(f"[Coach] right-rail lookup failed for {abbr}: {e}")
 
         st_items = standings_data.get("standings", []) if isinstance(standings_data, dict) else []
         st = next((s for s in st_items if (s.get("teamAbbrev") or {}).get("default") == abbr), {})
@@ -2984,50 +2992,59 @@ def _strip_html(raw: str) -> str:
     return cleaned[:260]
 
 
+_injuries_lock = asyncio.Lock()
+_news_lock = asyncio.Lock()
+
+
 async def _refresh_injuries_if_stale():
     if cache.get("injuries_refresh_gate"):
         return
-    url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
-    try:
-        res = await nhl_get(url)
-        if res.status_code != 200:
+    if _injuries_lock.locked():
+        return
+    async with _injuries_lock:
+        if cache.get("injuries_refresh_gate"):
             return
-        data = res.json()
-        records: List[Dict[str, Any]] = []
-        for team_block in data.get("injuries") or []:
-            t_display = team_block.get("displayName") or ""
-            t_abbr = _resolve_nhl_abbr_from_espn(t_display, team_block.get("abbreviation") or "")
-            if not t_abbr:
-                continue
-            for inj in team_block.get("injuries") or []:
-                athlete = inj.get("athlete") or {}
-                p_name = athlete.get("displayName") or "Player"
-                p_id = athlete.get("id") or p_name.lower().replace(" ", "_")
-                pos = (athlete.get("position") or {}).get("abbreviation")
-                headshot = (athlete.get("headshot") or {}).get("href")
-                status = inj.get("status") or "Out"
-                short_c = inj.get("shortComment") or ""
-                long_c = inj.get("longComment") or ""
-                details = inj.get("details") or {}
-                ret_date = details.get("returnDate")
-                if not short_c and details.get("type"):
-                    short_c = str(details.get("type"))
-                records.append({
-                    "sourceKey": f"espn:{t_abbr}:{p_id}",
-                    "teamAbbr": t_abbr,
-                    "playerName": p_name,
-                    "position": pos,
-                    "status": status,
-                    "shortComment": short_c,
-                    "longComment": long_c,
-                    "returnDate": ret_date,
-                    "headshot": headshot,
-                })
-        if records:
-            sync_injuries_db(records)
-            cache.set("injuries_refresh_gate", True, ttl=900)
-    except Exception as e:
-        print(f"[Injuries] refresh failed: {e}")
+        url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
+        try:
+            res = await asyncio.wait_for(nhl_get(url), timeout=8.0)
+            if res.status_code != 200:
+                return
+            data = res.json()
+            records: List[Dict[str, Any]] = []
+            for team_block in data.get("injuries") or []:
+                t_display = team_block.get("displayName") or ""
+                t_abbr = _resolve_nhl_abbr_from_espn(t_display, team_block.get("abbreviation") or "")
+                if not t_abbr:
+                    continue
+                for inj in team_block.get("injuries") or []:
+                    athlete = inj.get("athlete") or {}
+                    p_name = athlete.get("displayName") or "Player"
+                    p_id = athlete.get("id") or p_name.lower().replace(" ", "_")
+                    pos = (athlete.get("position") or {}).get("abbreviation")
+                    headshot = (athlete.get("headshot") or {}).get("href")
+                    status = inj.get("status") or "Out"
+                    short_c = inj.get("shortComment") or ""
+                    long_c = inj.get("longComment") or ""
+                    details = inj.get("details") or {}
+                    ret_date = details.get("returnDate")
+                    if not short_c and details.get("type"):
+                        short_c = str(details.get("type"))
+                    records.append({
+                        "sourceKey": f"espn:{t_abbr}:{p_id}",
+                        "teamAbbr": t_abbr,
+                        "playerName": p_name,
+                        "position": pos,
+                        "status": status,
+                        "shortComment": short_c,
+                        "longComment": long_c,
+                        "returnDate": ret_date,
+                        "headshot": headshot,
+                    })
+            if records:
+                await asyncio.to_thread(sync_injuries_db, records)
+                cache.set("injuries_refresh_gate", True, ttl=900)
+        except Exception as e:
+            print(f"[Injuries] refresh failed: {e}")
 
 
 @app.get("/injuries")
@@ -3038,59 +3055,69 @@ async def get_injuries(
 ):
     """
     Returns persisted NHL injury reports (refreshed every 15 min from ESPN).
-    Supports ?team=EDM and ?since=<ISO timestamp> for companion Discord bot change-polling.
+    Serves immediately from SQLite when populated and refreshes in the background when stale.
     """
-    await _refresh_injuries_if_stale()
-    items = query_injuries_db(team_abbr=team, since_iso=since, include_inactive=include_inactive)
+    items = await asyncio.to_thread(query_injuries_db, team, since, include_inactive)
+    if not cache.get("injuries_refresh_gate"):
+        if items:
+            asyncio.create_task(_refresh_injuries_if_stale())
+        else:
+            await _refresh_injuries_if_stale()
+            items = await asyncio.to_thread(query_injuries_db, team, since, include_inactive)
     return {"count": len(items), "injuries": items}
 
 
 async def _refresh_news_if_stale():
     if cache.get("news_refresh_gate"):
         return
-    feeds = [
-        ("ESPN", "https://www.espn.com/espn/rss/nhl/news"),
-        ("Sportsnet", "https://www.sportsnet.ca/hockey/nhl/feed/"),
-    ]
-    all_items: List[Dict[str, Any]] = []
-    for source_name, feed_url in feeds:
-        try:
-            res = await nhl_get(feed_url)
-            if res.status_code != 200 or not res.text:
-                continue
-            root = _ET.fromstring(res.text)
-            for item in root.findall(".//item")[:35]:
-                title = (item.findtext("title") or "").strip()
-                link = (item.findtext("link") or "").strip()
-                guid = (item.findtext("guid") or link or title).strip()
-                desc_raw = item.findtext("description") or ""
-                pub_raw = item.findtext("pubDate") or ""
-                if not title or not link:
+    if _news_lock.locked():
+        return
+    async with _news_lock:
+        if cache.get("news_refresh_gate"):
+            return
+        feeds = [
+            ("ESPN", "https://www.espn.com/espn/rss/nhl/news"),
+            ("Sportsnet", "https://www.sportsnet.ca/hockey/nhl/feed/"),
+        ]
+        all_items: List[Dict[str, Any]] = []
+        for source_name, feed_url in feeds:
+            try:
+                res = await asyncio.wait_for(nhl_get(feed_url), timeout=8.0)
+                if res.status_code != 200 or not res.text:
                     continue
-                pub_dt = datetime.utcnow()
-                if pub_raw:
-                    try:
-                        parsed = _parsedate_to_datetime(pub_raw)
-                        pub_dt = parsed.replace(tzinfo=None)
-                    except Exception:
-                        pass
-                summary = _strip_html(desc_raw)
-                teams = _tag_teams_in_text(f"{title} {summary}")
-                all_items.append({
-                    "guid": guid,
-                    "title": title,
-                    "url": link,
-                    "source": source_name,
-                    "summary": summary,
-                    "publishedAt": pub_dt,
-                    "teams": teams,
-                })
-        except Exception as e:
-            print(f"[News] failed to fetch {source_name}: {e}")
+                root = _ET.fromstring(res.text)
+                for item in root.findall(".//item")[:35]:
+                    title = (item.findtext("title") or "").strip()
+                    link = (item.findtext("link") or "").strip()
+                    guid = (item.findtext("guid") or link or title).strip()
+                    desc_raw = item.findtext("description") or ""
+                    pub_raw = item.findtext("pubDate") or ""
+                    if not title or not link:
+                        continue
+                    pub_dt = datetime.utcnow()
+                    if pub_raw:
+                        try:
+                            parsed = _parsedate_to_datetime(pub_raw)
+                            pub_dt = parsed.replace(tzinfo=None)
+                        except Exception:
+                            pass
+                    summary = _strip_html(desc_raw)
+                    teams = _tag_teams_in_text(f"{title} {summary}")
+                    all_items.append({
+                        "guid": guid,
+                        "title": title,
+                        "url": link,
+                        "source": source_name,
+                        "summary": summary,
+                        "publishedAt": pub_dt,
+                        "teams": teams,
+                    })
+            except Exception as e:
+                print(f"[News] failed to fetch {source_name}: {e}")
 
-    if all_items:
-        upsert_news_articles_db(all_items)
-        cache.set("news_refresh_gate", True, ttl=600)
+        if all_items:
+            await asyncio.to_thread(upsert_news_articles_db, all_items)
+            cache.set("news_refresh_gate", True, ttl=600)
 
 
 @app.get("/news")
@@ -3102,15 +3129,20 @@ async def get_news(
 ):
     """
     Returns deduplicated, team-tagged NHL news articles from public RSS feeds.
-    Supports ?team=EDM, ?teams=EDM,CGY, ?limit=15, and ?since=<ISO timestamp> for Discord bots.
+    Serves immediately from SQLite when populated and refreshes in the background when stale.
     """
-    await _refresh_news_if_stale()
     team_list: Optional[List[str]] = None
     if team:
         team_list = [team.upper()]
     elif teams:
         team_list = [t.strip().upper() for t in teams.split(",") if t.strip()]
-    items = query_news_articles_db(team_abbrs=team_list, limit=limit, since_iso=since)
+    items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since)
+    if not cache.get("news_refresh_gate"):
+        if items:
+            asyncio.create_task(_refresh_news_if_stale())
+        else:
+            await _refresh_news_if_stale()
+            items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since)
     return {"count": len(items), "articles": items}
 
 
