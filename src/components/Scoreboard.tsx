@@ -1,7 +1,10 @@
-import type { GameStats, TimeoutsInfo, PowerPlayInfo } from "../types";
+import { Flame } from "lucide-react";
+import type { GameStats, TimeoutsInfo, PowerPlayInfo, ShootoutInfo } from "../types";
 import { TEAM_COLORS, getReadableTeamColor, getPeriodClockInfo } from "../utils/helpers";
 import { NHL_TEAMS, getTeamCityAndMascot } from "../utils/teamsData";
+import { getRivalry } from "../utils/rivalries";
 import { PenaltyBoxMugshot } from "./PenaltyBoxMugshot";
+import { ShootoutTracker } from "./ShootoutTracker";
 import { useInterpolatedClock } from "../hooks/useInterpolatedClock";
 
 interface ScoreboardProps {
@@ -25,6 +28,7 @@ interface ScoreboardProps {
   startTimeUTC?: string;
   timeouts?: TimeoutsInfo | null;
   powerPlay?: PowerPlayInfo | null;
+  shootout?: ShootoutInfo | null;
   testPenaltyPreview?: boolean;
   onDismissTestPenalty?: () => void;
 }
@@ -67,6 +71,7 @@ export function Scoreboard({
   periodDescriptor,
   startTimeUTC,
   powerPlay,
+  shootout,
   testPenaltyPreview,
   onDismissTestPenalty,
 }: ScoreboardProps) {
@@ -94,20 +99,70 @@ export function Scoreboard({
   const mockTestPowerPlay: PowerPlayInfo = {
     hasPowerPlay: true,
     ppTeamAbbr: homeTeamAbbr,
-    advantage: "5-on-4",
+    advantage: "5-on-3",
     shortHandedTeamAbbr: awayTeamAbbr,
     clockRunning: true,
     penalty: {
-      playerId: 8473419,
-      playerName: "Brad Marchand",
-      sweaterNumber: 63,
-      positionCode: "LW",
-      headshot: "https://assets.nhle.com/mugs/nhl/latest/8473419.png",
+      eventId: "test-1",
+      playerId: 8476454,
+      playerName: "Ryan Nugent-Hopkins",
+      sweaterNumber: 93,
+      positionCode: "C",
+      headshot: "https://assets.nhle.com/mugs/nhl/latest/8476454.png",
+      teamAbbr: awayTeamAbbr,
       infraction: "Roughing",
       durationMinutes: 2,
       timeRemaining: "01:45",
       secondsRemaining: 105,
+      category: "minor",
     },
+    penalties: [
+      {
+        eventId: "test-1",
+        playerId: 8476454,
+        playerName: "Ryan Nugent-Hopkins",
+        sweaterNumber: 93,
+        positionCode: "C",
+        headshot: "https://assets.nhle.com/mugs/nhl/latest/8476454.png",
+        teamAbbr: awayTeamAbbr,
+        infraction: "Roughing",
+        durationMinutes: 2,
+        timeRemaining: "01:45",
+        secondsRemaining: 105,
+        category: "minor",
+      },
+      {
+        eventId: "test-2",
+        playerId: 8473419,
+        playerName: "Brad Marchand",
+        sweaterNumber: 63,
+        positionCode: "LW",
+        headshot: "https://assets.nhle.com/mugs/nhl/latest/8473419.png",
+        teamAbbr: awayTeamAbbr,
+        infraction: "Slashing",
+        durationMinutes: 2,
+        timeRemaining: "01:12",
+        secondsRemaining: 72,
+        category: "minor",
+      },
+    ],
+    misconducts: [
+      {
+        eventId: "test-mis-1",
+        playerId: 8479314,
+        playerName: "Matthew Tkachuk",
+        sweaterNumber: 19,
+        positionCode: "LW",
+        headshot: "https://assets.nhle.com/mugs/nhl/latest/8479314.png",
+        teamAbbr: homeTeamAbbr,
+        infraction: "Game Misconduct",
+        durationMinutes: 10,
+        category: "ejection",
+        isEjection: true,
+        period: 2,
+        timeInPeriod: "14:22",
+      },
+    ],
   };
 
   const activePowerPlay = testPenaltyPreview ? mockTestPowerPlay : powerPlay;
@@ -115,9 +170,26 @@ export function Scoreboard({
   const isHomePP = Boolean(activePowerPlay?.hasPowerPlay && activePowerPlay.ppTeamAbbr === homeTeamAbbr);
   const isAwaySH = Boolean(activePowerPlay?.hasPowerPlay && activePowerPlay.shortHandedTeamAbbr === awayTeamAbbr);
   const isHomeSH = Boolean(activePowerPlay?.hasPowerPlay && activePowerPlay.shortHandedTeamAbbr === homeTeamAbbr);
+  const isFourOnFour = Boolean(activePowerPlay?.isFourOnFour || activePowerPlay?.advantage === "4-on-4");
+  const hasAnyPenaltyBoxActivity = Boolean(
+    testPenaltyPreview ||
+    (activePowerPlay?.hasPowerPlay && activePowerPlay?.penalty) ||
+    (activePowerPlay?.penalties && activePowerPlay.penalties.length > 0) ||
+    (activePowerPlay?.misconducts && activePowerPlay.misconducts.length > 0)
+  );
+
+  const rivalry = getRivalry(awayTeamAbbr, homeTeamAbbr);
 
   return (
     <div className="scoreboard-container">
+      {rivalry && (
+        <div className="scoreboard-rivalry-banner" title={rivalry.blurb}>
+          <Flame size={13} />
+          <span className="scoreboard-rivalry-name">{rivalry.name}</span>
+          <span className="scoreboard-rivalry-sep" aria-hidden="true">·</span>
+          <span className="scoreboard-rivalry-blurb">{rivalry.blurb}</span>
+        </div>
+      )}
       {/* Desktop / Unfolded Landscape Unified Scoreboard + Integrated Win Probability */}
       <div className="scoreboard-unified-desktop">
         <div className="scoreboard scoreboard-desktop-view">
@@ -300,11 +372,13 @@ export function Scoreboard({
             </div>
           )}
 
-          {(isAwayPP || isHomePP) && (
+          {(isAwayPP || isHomePP) ? (
             <span className="faceoff-pp-pill">
               {activePowerPlay?.ppTeamAbbr} PP · {activePowerPlay?.advantage}
             </span>
-          )}
+          ) : isFourOnFour ? (
+            <span className="faceoff-pp-pill">4-ON-4</span>
+          ) : null}
         </div>
 
         {/* Center Symmetrical Face-Off Row */}
@@ -370,8 +444,18 @@ export function Scoreboard({
         </div>
       </div>
 
-      {/* Penalty Box Mugshot Card (Active Power Play or Test Preview) */}
-      {activePowerPlay?.hasPowerPlay && activePowerPlay.penalty && (
+      {/* Shootout Tracker (Live SO or Final SO) */}
+      {shootout?.isShootout && (
+        <ShootoutTracker
+          shootout={shootout}
+          awayTeamAbbr={awayTeamAbbr}
+          homeTeamAbbr={homeTeamAbbr}
+          isLive={isLive}
+        />
+      )}
+
+      {/* Penalty Box Mugshot Card (Active Penalties, 4-on-4, Misconducts, or Test Preview) */}
+      {hasAnyPenaltyBoxActivity && activePowerPlay && (
         <PenaltyBoxMugshot
           powerPlay={activePowerPlay}
           clockRunning={clock?.running}

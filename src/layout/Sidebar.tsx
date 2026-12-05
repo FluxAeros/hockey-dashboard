@@ -17,10 +17,10 @@ function useMobile() {
 }
 
 const BASE_NAV_LINKS = [
-  { to: "/", icon: Activity, label: "Live" },
-  { to: "/schedule", icon: Calendar, label: "Schedule" },
-  { to: "/standings", icon: Trophy, label: "Standings" },
-  { to: "/teams", icon: Users, label: "Teams" },
+  { to: "/", icon: Activity, label: "Live", accent: "live" },
+  { to: "/schedule", icon: Calendar, label: "Schedule", accent: "schedule" },
+  { to: "/standings", icon: Trophy, label: "Standings", accent: "standings" },
+  { to: "/teams", icon: Users, label: "Teams", accent: "teams" },
 ];
 
 export function Sidebar() {
@@ -28,7 +28,7 @@ export function Sidebar() {
   const { user, favorites, openAuthModal } = useAuth();
 
   const sidebarNavLinks = user?.is_admin
-    ? [...BASE_NAV_LINKS, { to: "/admin", icon: ShieldCheck, label: "Admin" }]
+    ? [...BASE_NAV_LINKS, { to: "/admin", icon: ShieldCheck, label: "Admin", accent: "admin" }]
     : BASE_NAV_LINKS;
 
   const handleNavClick = (to: string) => {
@@ -40,13 +40,13 @@ export function Sidebar() {
   if (isMobile) {
     return (
       <nav className="bottom-nav" aria-label="Primary navigation">
-        {BASE_NAV_LINKS.map(({ to, icon: Icon, label }) => (
+        {BASE_NAV_LINKS.map(({ to, icon: Icon, label, accent }) => (
           <NavLink
             key={to}
             to={to}
             end={to === "/"}
             onClick={() => handleNavClick(to)}
-            className={({ isActive }) => `bottom-nav-link${isActive ? " active" : ""}`}
+            className={({ isActive }) => `bottom-nav-link nav-accent-${accent}${isActive ? " active" : ""}`}
           >
             <Icon size={22} />
             <span className="bottom-nav-label">{label}</span>
@@ -68,13 +68,13 @@ export function Sidebar() {
       </div>
       
       <nav className="sidebar-nav">
-        {sidebarNavLinks.map(({ to, icon: Icon, label }) => (
+        {sidebarNavLinks.map(({ to, icon: Icon, label, accent }) => (
           <NavLink
             key={to}
             to={to}
             end={to === "/"}
             onClick={() => handleNavClick(to)}
-            className={({ isActive }) => `nav-link${isActive ? " active" : ""}`}
+            className={({ isActive }) => `nav-link nav-accent-${accent}${isActive ? " active" : ""}`}
           >
             <Icon className="nav-icon" />
             <span className="nav-text">{label}</span>

@@ -471,6 +471,9 @@ def process_game_plays(plays: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 shot_type = details.get('shotType', 'unknown')
 
                 shot_events.append({
+                    'event_id': play.get('eventId'),
+                    'period': period,
+                    'time_in_period': play.get('timeInPeriod', ''),
                     'raw_x': current_x,
                     'raw_y': current_y,
                     'distance': float(distance),
@@ -1446,7 +1449,7 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mod
             away_abbr=away_abbr,
         )
 
-        # Parse manpower & active power play / penalty
+        # Parse manpower & active penalties / misconducts / ejections
         # Scan backwards for the most recent play with a valid 4-digit situationCode
         sit_code = "1551"
         for p in reversed(plays):
@@ -1463,7 +1466,8 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mod
         pp_id = None
         sh_abbr = ""
         sh_id = None
-        advantage = "5-on-5"
+        advantage = f"{home_skaters}-on-{away_skaters}"
+        is_four_on_four = (away_skaters == 4 and home_skaters == 4)
 
         if home_skaters > away_skaters:
             has_pp = True
@@ -1479,95 +1483,313 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mod
             sh_abbr = home_abbr
             sh_id = home_id
             advantage = f"{away_skaters}-on-{home_skaters}"
+        elif is_four_on_four:
+            advantage = "4-on-4"
+        elif away_skaters == 3 and home_skaters == 3:
+            advantage = "3-on-3"
+        else:
+            advantage = "5-on-5"
 
-        active_penalty = None
         clock_running = bool(clock.get("running", False)) if clock else False
         in_intermission = bool(clock.get("inIntermission", False)) if clock else False
 
-        if has_pp and game_state in ["LIVE", "CRIT"]:
-            for idx in range(len(plays) - 1, -1, -1):
-                p = plays[idx]
+        def _abs_game_seconds(p_num: int, time_in_period_sec: int) -> int:
+            return max(0, (max(1, p_num) - 1) * 1200 + max(0, time_in_period_sec))
+
+        # Compute current absolute game elapsed time (freeze at end of period during intermission!)
+        curr_period = period_descriptor.get("number", 1) if period_descriptor else 1
+        curr_period_type = period_descriptor.get("periodType", "REG") if period_descriptor else "REG"
+        period_len = 300 if (curr_period_type == "OT" and curr_period == 4) else 1200
+
+        if in_intermission:
+            # During intermission, NHL clock.secondsRemaining is the 18-minute intermission timer,
+            # NOT the period game clock. The completed period's elapsed time is exactly period_len.
+            curr_time_sec = period_len
+        elif clock and (clock.get("secondsRemaining") is not None or clock.get("timeRemaining")):
+            rem_sec = clock.get("secondsRemaining")
+            if rem_sec is None:
+                rem_sec = time_to_seconds(clock.get("timeRemaining", "20:00"))
+            curr_time_sec = max(0, period_len - int(rem_sec))
+        elif plays:
+            last_p = plays[-1]
+            curr_period = last_p.get("periodDescriptor", {}).get("number", curr_period)
+            curr_time_sec = time_to_seconds(last_p.get("timeInPeriod", "00:00"))
+        else:
+            curr_time_sec = 0
+
+        curr_abs_sec = _abs_game_seconds(curr_period, curr_time_sec)
+
+        active_penalties: List[Dict[str, Any]] = []
+        misconducts_list: List[Dict[str, Any]] = []
+
+        if game_state in ["LIVE", "CRIT", "FINAL", "OFF", "OVER"]:
+            # First pass: identify coincidental penalties (same timestamp & duration on opposite teams)
+            pen_timestamp_teams: Dict[tuple, Set[int]] = defaultdict(set)
+            for p in plays:
                 if p.get("typeDescKey") == "penalty":
                     det = p.get("details", {})
+                    dur = int(det.get("duration", 0) or 0)
+                    t_code = str(det.get("typeCode", "")).upper()
+                    if dur in (2, 4, 5) and t_code not in ("MIS", "GAM", "MAT", "PS"):
+                        key = (p.get("periodDescriptor", {}).get("number", 1), p.get("timeInPeriod", ""), dur)
+                        tid = det.get("eventOwnerTeamId")
+                        if tid:
+                            pen_timestamp_teams[key].add(tid)
+
+            # Second pass: chronologically simulate penalties & power-play goals
+            tracked_box_pens: List[Dict[str, Any]] = []
+
+            for p in plays:
+                p_type = p.get("typeDescKey")
+                p_num = p.get("periodDescriptor", {}).get("number", 1)
+                p_time_str = p.get("timeInPeriod", "00:00")
+                p_time_sec = time_to_seconds(p_time_str)
+                p_abs = _abs_game_seconds(p_num, p_time_sec)
+
+                if p_type == "penalty":
+                    det = p.get("details", {})
+                    t_code = str(det.get("typeCode", "")).upper()
+                    desc_k = str(det.get("descKey", "minor-penalty"))
+                    desc_lower = desc_k.lower()
+                    infraction = desc_k.replace("-", " ").title()
+                    duration = int(det.get("duration", 2) or 0)
                     event_team = det.get("eventOwnerTeamId")
-                    if event_team == sh_id or not event_team:
-                        pid = det.get("committedByPlayerId") or det.get("servedByPlayerId")
-                        desc_k = det.get("descKey", "minor-penalty")
-                        infraction = desc_k.replace("-", " ").title()
-                        duration = int(det.get("duration", 2) or 2)
+                    team_abbr = home_abbr if event_team == home_id else (away_abbr if event_team == away_id else "")
 
-                        # Count power-play goals scored by pp_id AFTER this penalty
-                        pp_goals_after = 0
-                        for later_play in plays[idx + 1:]:
-                            if later_play.get("typeDescKey") == "goal":
-                                later_team = later_play.get("details", {}).get("eventOwnerTeamId")
-                                if later_team == pp_id:
-                                    pp_goals_after += 1
+                    pid = det.get("committedByPlayerId") or det.get("servedByPlayerId")
+                    player_info = roster_map.get(pid, {}) if pid else {}
+                    p_name = player_info.get("name") or ("Bench Minor" if t_code == "BEN" else "Penalized Player")
+                    p_headshot = player_info.get("headshot") or (f"https://assets.nhle.com/mugs/nhl/latest/{pid}.png" if pid else "")
 
-                        # A PPG immediately terminates a 2-minute minor (or one half of a 4-minute double-minor)
-                        if duration <= 2 and pp_goals_after >= 1:
-                            has_pp = False
-                            break
-                        if duration == 4 and pp_goals_after >= 2:
-                            has_pp = False
-                            break
+                    # Penalty shots don't send anyone to the box
+                    if t_code == "PS" or duration == 0:
+                        continue
 
-                        pen_period = p.get("periodDescriptor", {}).get("number", 1)
-                        pen_time_sec = time_to_seconds(p.get("timeInPeriod", "00:00"))
-                        curr_period = period_descriptor.get("number", 1) if period_descriptor else pen_period
-                        period_len = 300 if (period_descriptor and period_descriptor.get("periodType") == "OT" and curr_period == 4) else 1200
-
-                        curr_time_sec = pen_time_sec
-                        if clock and (clock.get("secondsRemaining") is not None or clock.get("timeRemaining")):
-                            rem_sec = clock.get("secondsRemaining")
-                            if rem_sec is None:
-                                rem_sec = time_to_seconds(clock.get("timeRemaining", "20:00"))
-                            curr_time_sec = max(0, period_len - int(rem_sec))
-
-                        if curr_period == pen_period:
-                            elapsed_penalty = max(0, curr_time_sec - pen_time_sec)
-                        elif curr_period > pen_period:
-                            elapsed_penalty = max(0, (curr_period - pen_period) * 1200 - pen_time_sec + curr_time_sec)
-                        else:
-                            elapsed_penalty = 0
-
-                        effective_duration = 2 if (duration == 4 and pp_goals_after == 1) else duration
-                        penalty_total_sec = effective_duration * 60
-                        penalty_rem_sec = max(0, penalty_total_sec - elapsed_penalty)
-
-                        # If the penalty clock has already expired, clear the power play
-                        if penalty_rem_sec <= 0:
-                            has_pp = False
-                            break
-
-                        m = penalty_rem_sec // 60
-                        s = penalty_rem_sec % 60
-                        time_rem_str = f"{m:02d}:{s:02d}"
-
-                        player_info = roster_map.get(pid, {})
-                        active_penalty = {
-                            "playerId": pid,
-                            "playerName": player_info.get("name", "Penalized Player"),
+                    # Ejections (Game Misconduct / Match Penalty) stay visible for the game
+                    is_ejection = (
+                        t_code in ("GAM", "MAT")
+                        or "game-misconduct" in desc_lower
+                        or "match" in desc_lower
+                    )
+                    if is_ejection:
+                        misconducts_list.append({
+                            "eventId": p.get("eventId"),
+                            "playerId": pid or 0,
+                            "playerName": p_name,
                             "sweaterNumber": player_info.get("sweaterNumber"),
                             "positionCode": player_info.get("positionCode"),
-                            "headshot": player_info.get("headshot", f"https://assets.nhle.com/mugs/nhl/latest/{pid}.png"),
+                            "headshot": p_headshot,
+                            "teamId": event_team,
+                            "teamAbbr": team_abbr,
                             "infraction": infraction,
-                            "durationMinutes": effective_duration,
-                            "timeRemaining": time_rem_str,
-                            "secondsRemaining": penalty_rem_sec
-                        }
-                        break
+                            "durationMinutes": duration or 10,
+                            "category": "ejection",
+                            "isEjection": True,
+                            "period": p_num,
+                            "timeInPeriod": p_time_str,
+                        })
+                        continue
+
+                    # 10-minute personal misconduct (doesn't put team shorthanded)
+                    is_misconduct = (
+                        t_code == "MIS"
+                        or duration >= 10
+                        or "misconduct" in desc_lower
+                    )
+                    if is_misconduct:
+                        elapsed_mis = max(0, curr_abs_sec - p_abs)
+                        rem_mis = max(0, duration * 60 - elapsed_mis)
+                        if game_state in ["LIVE", "CRIT"] and rem_mis > 0:
+                            misconducts_list.append({
+                                "eventId": p.get("eventId"),
+                                "playerId": pid or 0,
+                                "playerName": p_name,
+                                "sweaterNumber": player_info.get("sweaterNumber"),
+                                "positionCode": player_info.get("positionCode"),
+                                "headshot": p_headshot,
+                                "teamId": event_team,
+                                "teamAbbr": team_abbr,
+                                "infraction": infraction,
+                                "durationMinutes": duration,
+                                "category": "misconduct",
+                                "isEjection": False,
+                                "timeRemaining": f"{rem_mis // 60:02d}:{rem_mis % 60:02d}",
+                                "secondsRemaining": rem_mis,
+                                "period": p_num,
+                                "timeInPeriod": p_time_str,
+                            })
+                        continue
+
+                    # Standard box penalties (2m minor, 4m double minor, 5m major)
+                    if game_state not in ["LIVE", "CRIT"]:
+                        continue
+
+                    ts_key = (p_num, p_time_str, duration)
+                    is_coincidental = len(pen_timestamp_teams.get(ts_key, set())) >= 2
+                    is_major = (t_code == "MAJ" or duration == 5)
+
+                    tracked_box_pens.append({
+                        "eventId": p.get("eventId"),
+                        "playerId": pid or 0,
+                        "playerName": p_name,
+                        "sweaterNumber": player_info.get("sweaterNumber"),
+                        "positionCode": player_info.get("positionCode"),
+                        "headshot": p_headshot,
+                        "teamId": event_team,
+                        "teamAbbr": team_abbr,
+                        "infraction": infraction,
+                        "durationMinutes": duration,
+                        "effectiveDurationSec": duration * 60,
+                        "startAbsSec": p_abs,
+                        "isMajor": is_major,
+                        "isCoincidental": is_coincidental,
+                        "category": "major" if is_major else ("double-minor" if duration == 4 else "minor"),
+                        "terminated": False,
+                    })
+
+                elif p_type == "goal" and game_state in ["LIVE", "CRIT"]:
+                    det = p.get("details", {})
+                    scoring_team = det.get("eventOwnerTeamId")
+                    g_sit = str(p.get("situationCode", ""))
+                    is_ppg = False
+                    if len(g_sit) == 4 and g_sit.isdigit():
+                        g_away = int(g_sit[1])
+                        g_home = int(g_sit[2])
+                        if scoring_team == home_id and g_home > g_away:
+                            is_ppg = True
+                        elif scoring_team == away_id and g_away > g_home:
+                            is_ppg = True
+
+                    if is_ppg:
+                        # Terminate oldest active non-major, non-coincidental minor for the defending team
+                        for pen in tracked_box_pens:
+                            if pen["terminated"] or pen["teamId"] == scoring_team:
+                                continue
+                            if pen["isMajor"] or pen["isCoincidental"]:
+                                continue
+                            elapsed_at_goal = p_abs - pen["startAbsSec"]
+                            if elapsed_at_goal < 0 or elapsed_at_goal >= pen["effectiveDurationSec"]:
+                                continue
+                            if pen["durationMinutes"] == 4 and pen["effectiveDurationSec"] == 240:
+                                # Double minor: PPG in first 2 min cancels first 2-min segment;
+                                # PPG in second 2 min cancels the rest.
+                                if elapsed_at_goal < 120:
+                                    pen["effectiveDurationSec"] = 120
+                                    pen["durationMinutes"] = 2
+                                    pen["startAbsSec"] = p_abs
+                                else:
+                                    pen["terminated"] = True
+                            else:
+                                pen["terminated"] = True
+                            break
+
+            # Collect currently unexpired box penalties
+            for pen in tracked_box_pens:
+                if pen["terminated"]:
+                    continue
+                elapsed = max(0, curr_abs_sec - pen["startAbsSec"])
+                rem_sec = max(0, pen["effectiveDurationSec"] - elapsed)
+                if rem_sec <= 0:
+                    continue
+                m = rem_sec // 60
+                s = rem_sec % 60
+                active_penalties.append({
+                    "eventId": pen["eventId"],
+                    "playerId": pen["playerId"],
+                    "playerName": pen["playerName"],
+                    "sweaterNumber": pen["sweaterNumber"],
+                    "positionCode": pen["positionCode"],
+                    "headshot": pen["headshot"],
+                    "teamId": pen["teamId"],
+                    "teamAbbr": pen["teamAbbr"],
+                    "infraction": pen["infraction"],
+                    "durationMinutes": pen["durationMinutes"],
+                    "timeRemaining": f"{m:02d}:{s:02d}",
+                    "secondsRemaining": rem_sec,
+                    "isMajor": pen["isMajor"],
+                    "isCoincidental": pen["isCoincidental"],
+                    "category": pen["category"],
+                })
+
+            # Sort soonest-to-expire first
+            active_penalties.sort(key=lambda x: x["secondsRemaining"])
+
+        # Reconcile hasPowerPlay with active non-coincidental shorthanded penalties
+        sh_active = [p for p in active_penalties if p.get("teamId") == sh_id] if has_pp else []
+        if has_pp and not sh_active:
+            has_pp = False
+            pp_abbr = ""
+            pp_id = None
+            sh_abbr = ""
+            sh_id = None
+            if not is_four_on_four:
+                advantage = "5-on-5"
+
+        active_penalty = (sh_active[0] if sh_active else (active_penalties[0] if active_penalties else None))
 
         power_play_data = {
-            "hasPowerPlay": has_pp and active_penalty is not None,
+            "hasPowerPlay": has_pp and len(sh_active) > 0,
             "ppTeamAbbr": pp_abbr if has_pp else "",
             "ppTeamId": pp_id if has_pp else None,
-            "advantage": advantage if has_pp else "5-on-5",
+            "advantage": advantage,
             "shortHandedTeamAbbr": sh_abbr if has_pp else "",
             "shortHandedTeamId": sh_id if has_pp else None,
+            "awaySkaters": away_skaters,
+            "homeSkaters": home_skaters,
+            "isFourOnFour": is_four_on_four,
             "clockRunning": clock_running,
             "inIntermission": in_intermission,
-            "penalty": active_penalty
+            "penalty": active_penalty,
+            "penalties": active_penalties,
+            "misconducts": misconducts_list,
+        }
+
+        # Parse shootout attempts (periodType == "SO")
+        so_away_attempts: List[Dict[str, Any]] = []
+        so_home_attempts: List[Dict[str, Any]] = []
+        so_away_goals = 0
+        so_home_goals = 0
+        is_so_period = bool(
+            (period_descriptor and str(period_descriptor.get("periodType", "")).upper() == "SO")
+            or any(str(p.get("periodDescriptor", {}).get("periodType", "")).upper() == "SO" for p in plays)
+        )
+        for p in plays:
+            if str(p.get("periodDescriptor", {}).get("periodType", "")).upper() != "SO":
+                continue
+            ptype = p.get("typeDescKey")
+            if ptype not in ("goal", "shot-on-goal", "missed-shot"):
+                continue
+            det = p.get("details", {})
+            ev_team = det.get("eventOwnerTeamId")
+            pid = det.get("scoringPlayerId") or det.get("shootingPlayerId")
+            pinfo = roster_map.get(pid, {}) if pid else {}
+            is_so_goal = ptype == "goal"
+            attempt = {
+                "eventId": p.get("eventId"),
+                "playerId": pid or 0,
+                "playerName": pinfo.get("name", "Shooter"),
+                "sweaterNumber": pinfo.get("sweaterNumber"),
+                "headshot": pinfo.get("headshot") or (f"https://assets.nhle.com/mugs/nhl/latest/{pid}.png" if pid else ""),
+                "result": "goal" if is_so_goal else "miss",
+                "shotType": det.get("shotType", ""),
+            }
+            if ev_team == home_id:
+                attempt["round"] = len(so_home_attempts) + 1
+                so_home_attempts.append(attempt)
+                if is_so_goal:
+                    so_home_goals += 1
+            elif ev_team == away_id:
+                attempt["round"] = len(so_away_attempts) + 1
+                so_away_attempts.append(attempt)
+                if is_so_goal:
+                    so_away_goals += 1
+
+        shootout_data = {
+            "isShootout": bool(is_so_period or so_away_attempts or so_home_attempts),
+            "awayGoals": so_away_goals,
+            "homeGoals": so_home_goals,
+            "awayAttempts": so_away_attempts,
+            "homeAttempts": so_home_attempts,
         }
 
         pbp_result = fix_double_encoding({
@@ -1578,7 +1800,8 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mod
             "clock": clock,
             "periodDescriptor": period_descriptor,
             "timeouts": timeouts_data,
-            "powerPlay": power_play_data
+            "powerPlay": power_play_data,
+            "shootout": shootout_data,
         })
 
         ttl = 3 if game_state in ["LIVE", "CRIT"] else 60
@@ -1616,6 +1839,7 @@ async def fetch_game_live_payload(gid: str, force_fresh: bool = False, light_mod
         "periodDescriptor": period_descriptor,
         "timeouts": timeouts_data,
         "powerPlay": power_play_data,
+        "shootout": shootout_data if "shootout_data" in locals() else None,
         "boxscore": box_data
     }
 
@@ -1751,7 +1975,8 @@ async def get_live_game_xg(game_id: str):
         "clock": payload.get("clock"),
         "periodDescriptor": payload.get("periodDescriptor"),
         "timeouts": payload.get("timeouts"),
-        "powerPlay": payload.get("powerPlay")
+        "powerPlay": payload.get("powerPlay"),
+        "shootout": payload.get("shootout"),
     }
     await live_sync_manager.broadcast_to_game(gid, {
         "type": "game_update",
@@ -1769,6 +1994,368 @@ async def get_game_win_prob(game_id: str):
         return cached["winProbability"]
     data = await get_live_game_xg(game_id)
     return data.get("winProbability", {})
+
+
+@app.get("/game/{game_id}/insights")
+async def get_game_insights(game_id: str):
+    """
+    Aggregates NHL right-rail, landing, and boxscore data for a game:
+    - Period-by-period linescore (goals & SOG)
+    - Team comparison stats (SOG, FO%, PP, Hits, Blocks, Giveaways, Takeaways, PIM)
+    - Active / starting goalies (for live SV% & GSAx calculation)
+    - Season series head-to-head
+    - Three stars (post-game)
+    - Head coaches (Behind the Bench)
+    """
+    gid = str(game_id)
+
+    async def build_insights():
+        rr_url = f"https://api-web.nhle.com/v1/gamecenter/{gid}/right-rail"
+        land_url = f"https://api-web.nhle.com/v1/gamecenter/{gid}/landing"
+        box_url = f"https://api-web.nhle.com/v1/gamecenter/{gid}/boxscore"
+
+        rr_res, land_res, box_res = await asyncio.gather(
+            nhl_get(rr_url),
+            nhl_get(land_url),
+            nhl_get(box_url),
+            return_exceptions=True,
+        )
+
+        rr = fix_double_encoding(rr_res.json()) if not isinstance(rr_res, Exception) and rr_res.status_code == 200 else {}
+        land = fix_double_encoding(land_res.json()) if not isinstance(land_res, Exception) and land_res.status_code == 200 else {}
+        box = fix_double_encoding(box_res.json()) if not isinstance(box_res, Exception) and box_res.status_code == 200 else {}
+
+        # 1. Linescore
+        ls_raw = rr.get("linescore") or land.get("summary", {}).get("linescore") or {}
+        by_period_raw = ls_raw.get("byPeriod") or []
+        shots_by_period_raw = rr.get("shotsByPeriod") or []
+        shots_map = {}
+        for sp in shots_by_period_raw:
+            pnum = sp.get("periodDescriptor", {}).get("number") or sp.get("period")
+            if pnum is not None:
+                shots_map[pnum] = {"away": sp.get("away", 0), "home": sp.get("home", 0)}
+
+        by_period = []
+        for bp in by_period_raw:
+            pd_desc = bp.get("periodDescriptor") or {}
+            pnum = pd_desc.get("number") or bp.get("period") or len(by_period) + 1
+            ptype = pd_desc.get("periodType") or "REG"
+            sp = shots_map.get(pnum, {})
+            by_period.append({
+                "period": pnum,
+                "periodType": ptype,
+                "awayGoals": bp.get("away", 0),
+                "homeGoals": bp.get("home", 0),
+                "awaySog": sp.get("away"),
+                "homeSog": sp.get("home"),
+            })
+
+        ls_totals = ls_raw.get("totals") or {}
+        away_team_box = box.get("awayTeam") or land.get("awayTeam") or {}
+        home_team_box = box.get("homeTeam") or land.get("homeTeam") or {}
+
+        linescore = {
+            "byPeriod": by_period,
+            "totals": {
+                "awayGoals": ls_totals.get("away", away_team_box.get("score", 0)),
+                "homeGoals": ls_totals.get("home", home_team_box.get("score", 0)),
+                "awaySog": away_team_box.get("sog", 0),
+                "homeSog": home_team_box.get("sog", 0),
+            },
+        }
+
+        # 2. Team comparison stats
+        team_stats_raw = rr.get("teamGameStats") or []
+        team_stats: Dict[str, Any] = {}
+        for item in team_stats_raw:
+            cat = item.get("category")
+            if cat:
+                team_stats[cat] = {
+                    "away": item.get("awayValue"),
+                    "home": item.get("homeValue"),
+                }
+
+        # 3. Goalies (from boxscore playerByGameStats)
+        def extract_goalies(side: str):
+            pstats = (box.get("playerByGameStats") or {}).get(side) or {}
+            glist = pstats.get("goalies") or []
+            out = []
+            for g in glist:
+                toi = g.get("toi") or "00:00"
+                sa_str = str(g.get("saveShotsAgainst") or "")
+                saves, sa = 0, 0
+                if "/" in sa_str:
+                    parts = sa_str.split("/")
+                    try:
+                        saves = int(parts[0])
+                        sa = int(parts[1])
+                    except ValueError:
+                        pass
+                else:
+                    saves = int(g.get("saves") or 0)
+                    sa = int(g.get("shotsAgainst") or 0)
+                ga = int(g.get("goalsAgainst") or max(0, sa - saves))
+                sv_pct = g.get("savePctg")
+                if sv_pct is None and sa > 0:
+                    sv_pct = round(saves / sa, 3)
+                pid = g.get("playerId")
+                name_obj = g.get("name") or {}
+                g_name = name_obj.get("default") if isinstance(name_obj, dict) else str(name_obj or "Goalie")
+                out.append({
+                    "playerId": pid,
+                    "name": g_name,
+                    "sweaterNumber": g.get("sweaterNumber"),
+                    "headshot": f"https://assets.nhle.com/mugs/nhl/latest/{pid}.png" if pid else "",
+                    "toi": toi,
+                    "saves": saves,
+                    "shotsAgainst": sa,
+                    "goalsAgainst": ga,
+                    "savePctg": float(sv_pct) if sv_pct is not None else None,
+                    "starter": bool(g.get("starter")),
+                    "decision": g.get("decision"),
+                })
+            # Prefer goalies who actually played (toi != 00:00) or are starter
+            played = [g for g in out if g["toi"] != "00:00" or g["starter"]]
+            return played or out[:1]
+
+        goalies = {
+            "away": extract_goalies("awayTeam"),
+            "home": extract_goalies("homeTeam"),
+        }
+
+        # 4. Season series
+        ss_wins = rr.get("seasonSeriesWins") or {}
+        ss_games_raw = rr.get("seasonSeries") or []
+        ss_games = []
+        for sg in ss_games_raw:
+            ss_games.append({
+                "id": sg.get("id"),
+                "date": sg.get("gameDate"),
+                "gameState": sg.get("gameState"),
+                "awayAbbr": (sg.get("awayTeam") or {}).get("abbrev"),
+                "homeAbbr": (sg.get("homeTeam") or {}).get("abbrev"),
+                "awayScore": (sg.get("awayTeam") or {}).get("score"),
+                "homeScore": (sg.get("homeTeam") or {}).get("score"),
+            })
+        season_series = {
+            "awayWins": ss_wins.get("awayTeamWins", 0),
+            "homeWins": ss_wins.get("homeTeamWins", 0),
+            "games": ss_games,
+        }
+
+        # 5. Three Stars (final games)
+        stars_raw = (land.get("summary") or {}).get("threeStars") or []
+        three_stars = []
+        for st in stars_raw:
+            name_obj = st.get("name") or {}
+            s_name = name_obj.get("default") if isinstance(name_obj, dict) else str(name_obj or "")
+            three_stars.append({
+                "star": st.get("star"),
+                "playerId": st.get("playerId"),
+                "name": s_name,
+                "teamAbbr": st.get("teamAbbrev"),
+                "position": st.get("position"),
+                "sweaterNo": st.get("sweaterNo"),
+                "headshot": st.get("headshot"),
+                "goals": st.get("goals"),
+                "assists": st.get("assists"),
+                "points": st.get("points"),
+                "savePctg": st.get("savePctg"),
+                "goalsAgainstAverage": st.get("goalsAgainstAverage"),
+            })
+
+        # 6. Head Coaches (Behind the Bench)
+        gi = rr.get("gameInfo") or {}
+        away_coach = ((gi.get("awayTeam") or {}).get("headCoach") or {}).get("default")
+        home_coach = ((gi.get("homeTeam") or {}).get("headCoach") or {}).get("default")
+
+        # 7. Scoring Summary (from landing)
+        scoring_raw = (land.get("summary") or {}).get("scoring") or []
+        scoring_summary = []
+        for per in scoring_raw:
+            pd_desc = per.get("periodDescriptor") or {}
+            goals_list = []
+            for g in per.get("goals") or []:
+                first = (g.get("firstName") or {}).get("default", "")
+                last = (g.get("lastName") or {}).get("default", "")
+                assists = []
+                for a in g.get("assists") or []:
+                    a_name = (a.get("name") or {}).get("default") or f"{(a.get('firstName') or {}).get('default', '')} {(a.get('lastName') or {}).get('default', '')}".strip()
+                    if a_name:
+                        assists.append(a_name)
+                goals_list.append({
+                    "playerId": g.get("playerId"),
+                    "scorer": f"{first} {last}".strip() or (g.get("name") or {}).get("default", "Goal"),
+                    "headshot": g.get("headshot"),
+                    "teamAbbr": (g.get("teamAbbrev") or {}).get("default", ""),
+                    "timeInPeriod": g.get("timeInPeriod", ""),
+                    "strength": g.get("strength", "ev"),
+                    "goalsToDate": g.get("goalsToDate"),
+                    "assists": assists,
+                    "awayScore": g.get("awayScore"),
+                    "homeScore": g.get("homeScore"),
+                })
+            scoring_summary.append({
+                "period": pd_desc.get("number"),
+                "periodType": pd_desc.get("periodType", "REG"),
+                "goals": goals_list,
+            })
+
+        return {
+            "gameId": gid,
+            "linescore": linescore,
+            "teamStats": team_stats,
+            "goalies": goalies,
+            "seasonSeries": season_series,
+            "threeStars": three_stars,
+            "scoringSummary": scoring_summary,
+            "coaches": {"away": away_coach, "home": home_coach},
+        }
+
+    return await cache.get_or_set(f"insights_{gid}", build_insights, ttl=15)
+
+
+@app.get("/team-rankings")
+async def get_team_rankings():
+    """
+    Returns league-wide team stats & 1-32 rankings (PP%, PK%, GF/GP, GA/GP, FO%)
+    from the official NHL Stats REST API for the current season.
+    """
+    async def fetch_rankings():
+        standings_data = await get_standings_now()
+        st_items = standings_data.get("standings", []) if isinstance(standings_data, dict) else []
+        season_id = st_items[0].get("seasonId") if st_items else 20252026
+
+        # Map teamId -> abbrev & fullName -> abbrev from standings
+        name_to_abbr: Dict[str, str] = {}
+        standings_by_abbr: Dict[str, Dict[str, Any]] = {}
+        for s in st_items:
+            abbr = (s.get("teamAbbrev") or {}).get("default")
+            full_name = (s.get("teamName") or {}).get("default")
+            if abbr:
+                standings_by_abbr[abbr] = s
+                if full_name:
+                    name_to_abbr[full_name.lower()] = abbr
+
+        url = f"https://api.nhle.com/stats/rest/en/team/summary?cayenneExp=seasonId={season_id}%20and%20gameTypeId=2&limit=50"
+        res = await nhl_get(url)
+        rows = fix_double_encoding(res.json()).get("data", []) if res.status_code == 200 else []
+
+        entries = []
+        for r in rows:
+            tname = str(r.get("teamFullName") or "").lower()
+            abbr = name_to_abbr.get(tname)
+            if not abbr:
+                # Fuzzy fallback by last word (mascot)
+                mascot = tname.split()[-1] if tname else ""
+                for k, v in name_to_abbr.items():
+                    if mascot and k.endswith(mascot):
+                        abbr = v
+                        break
+            if not abbr:
+                continue
+            entries.append({
+                "abbr": abbr,
+                "ppPct": round(float(r.get("powerPlayPct") or 0) * 100, 1),
+                "pkPct": round(float(r.get("penaltyKillPct") or 0) * 100, 1),
+                "gfPerGame": round(float(r.get("goalsForPerGame") or 0), 2),
+                "gaPerGame": round(float(r.get("goalsAgainstPerGame") or 0), 2),
+                "foPct": round(float(r.get("faceoffWinPct") or 0) * 100, 1),
+                "shotsForPerGame": round(float(r.get("shotsForPerGame") or 0), 1),
+                "shotsAgainstPerGame": round(float(r.get("shotsAgainstPerGame") or 0), 1),
+            })
+
+        def assign_ranks(field: str, rank_field: str, higher_is_better: bool = True):
+            ordered = sorted(entries, key=lambda x: x[field], reverse=higher_is_better)
+            for idx, item in enumerate(ordered):
+                item[rank_field] = idx + 1
+
+        assign_ranks("ppPct", "ppRank", True)
+        assign_ranks("pkPct", "pkRank", True)
+        assign_ranks("gfPerGame", "gfRank", True)
+        assign_ranks("gaPerGame", "gaRank", False)
+        assign_ranks("foPct", "foRank", True)
+
+        rankings_map: Dict[str, Any] = {}
+        for e in entries:
+            abbr = e["abbr"]
+            st = standings_by_abbr.get(abbr, {})
+            rankings_map[abbr] = {
+                **e,
+                "gamesPlayed": st.get("gamesPlayed", 0),
+                "wins": st.get("wins", 0),
+                "losses": st.get("losses", 0),
+                "otLosses": st.get("otLosses", 0),
+                "points": st.get("points", 0),
+                "pointPctg": st.get("pointPctg", 0),
+                "divisionRank": st.get("divisionSequence"),
+                "leagueRank": st.get("leagueSequence"),
+                "streakCode": st.get("streakCode"),
+                "streakCount": st.get("streakCount"),
+            }
+
+        return {"seasonId": season_id, "rankings": rankings_map}
+
+    return await cache.get_or_set("team_rankings_current", fetch_rankings, ttl=1800)
+
+
+@app.get("/team/{team_abbr}/coach")
+async def get_team_coach(team_abbr: str):
+    """
+    Dynamically resolves a team's current head coach from their most recent game's
+    right-rail gameInfo, paired with their current season record from standings.
+    """
+    abbr = team_abbr.upper()
+
+    async def fetch_coach():
+        sched_url = f"https://api-web.nhle.com/v1/club-schedule-season/{abbr}/now"
+        sched_res, standings_data = await asyncio.gather(
+            nhl_get(sched_url),
+            get_standings_now(),
+            return_exceptions=True,
+        )
+
+        coach_name = None
+        last_game_date = None
+
+        if not isinstance(sched_res, Exception) and sched_res.status_code == 200:
+            games = fix_double_encoding(sched_res.json()).get("games", [])
+            # Find most recent played/live game
+            played = [g for g in games if str(g.get("gameState", "")).upper() in ("FINAL", "OFF", "OVER", "LIVE", "CRIT")]
+            if played:
+                latest = played[-1]
+                gid = latest.get("id")
+                last_game_date = latest.get("gameDate")
+                is_home = (latest.get("homeTeam") or {}).get("abbrev") == abbr
+                if gid:
+                    rr_res = await nhl_get(f"https://api-web.nhle.com/v1/gamecenter/{gid}/right-rail")
+                    if rr_res.status_code == 200:
+                        rr = fix_double_encoding(rr_res.json())
+                        gi = rr.get("gameInfo") or {}
+                        side = "homeTeam" if is_home else "awayTeam"
+                        coach_name = ((gi.get(side) or {}).get("headCoach") or {}).get("default")
+
+        st_items = standings_data.get("standings", []) if isinstance(standings_data, dict) else []
+        st = next((s for s in st_items if (s.get("teamAbbrev") or {}).get("default") == abbr), {})
+
+        return {
+            "teamAbbr": abbr,
+            "headCoach": coach_name,
+            "lastUpdatedGameDate": last_game_date,
+            "seasonRecord": {
+                "gamesPlayed": st.get("gamesPlayed", 0),
+                "wins": st.get("wins", 0),
+                "losses": st.get("losses", 0),
+                "otLosses": st.get("otLosses", 0),
+                "points": st.get("points", 0),
+                "pointPctg": st.get("pointPctg", 0),
+                "homeRecord": f"{st.get('homeWins', 0)}-{st.get('homeLosses', 0)}-{st.get('homeOtLosses', 0)}",
+                "roadRecord": f"{st.get('roadWins', 0)}-{st.get('roadLosses', 0)}-{st.get('roadOtLosses', 0)}",
+                "l10Record": f"{st.get('l10Wins', 0)}-{st.get('l10Losses', 0)}-{st.get('l10OtLosses', 0)}",
+            },
+        }
+
+    return await cache.get_or_set(f"team_coach_{abbr}", fetch_coach, ttl=21600)
 
 
 @app.get("/schedule/{date}")
@@ -1976,6 +2563,73 @@ async def get_standings_now():
         return data
 
     return await cache.get_or_set("standings_now", fetch_standings, ttl=300)
+
+
+@app.get("/standings/history")
+async def get_standings_history(weeks: int = 10):
+    """
+    Weekly standings snapshots for the current season, used for trend charts and
+    position-movement arrows. Returns one compact entry per team per snapshot date.
+    NOTE: must be registered before /standings/{date} so "history" isn't parsed as a date.
+    """
+    weeks = max(2, min(int(weeks or 10), 26))
+    today = datetime.now().date()
+
+    async def build_history():
+        current = await get_standings_now()
+        cur_items = current.get("standings", []) if isinstance(current, dict) else []
+        season_id = cur_items[0].get("seasonId") if cur_items else None
+
+        past_dates = [(today - timedelta(days=7 * i)).isoformat() for i in range(weeks - 1, 0, -1)]
+        sem = asyncio.Semaphore(4)
+
+        async def fetch_snapshot(d: str):
+            async with sem:
+                try:
+                    return d, await get_standings_date(d)
+                except Exception:
+                    return d, None
+
+        results = await asyncio.gather(*(fetch_snapshot(d) for d in past_dates))
+
+        snapshots: List[tuple] = []
+        for d, data in results:
+            items = data.get("standings", []) if isinstance(data, dict) else []
+            if not items:
+                continue
+            # Skip snapshots from a previous season or before anyone has played
+            if season_id and items[0].get("seasonId") != season_id:
+                continue
+            if all((s.get("gamesPlayed") or 0) == 0 for s in items):
+                continue
+            snapshots.append((d, items))
+        if cur_items:
+            snapshots.append((today.isoformat(), cur_items))
+
+        teams: Dict[str, List[Optional[Dict[str, Any]]]] = {}
+        for idx, (_d, items) in enumerate(snapshots):
+            for s in items:
+                abbr = (s.get("teamAbbrev") or {}).get("default")
+                if not abbr:
+                    continue
+                series = teams.setdefault(abbr, [None] * len(snapshots))
+                series[idx] = {
+                    "pts": s.get("points", 0),
+                    "gp": s.get("gamesPlayed", 0),
+                    "pct": round(float(s.get("pointPctg") or 0), 4),
+                    "div": s.get("divisionSequence"),
+                    "conf": s.get("conferenceSequence"),
+                    "lg": s.get("leagueSequence"),
+                    "gd": s.get("goalDifferential", 0),
+                }
+
+        return {
+            "seasonId": season_id,
+            "dates": [d for d, _ in snapshots],
+            "teams": teams,
+        }
+
+    return await cache.get_or_set(f"standings_history_{weeks}_{today.isoformat()}", build_history, ttl=900)
 
 
 @app.get("/standings/{date}")
@@ -2233,6 +2887,349 @@ async def send_test_push(req: PushEndpointRequest):
             detail="Server Web Push is not yet configured with VAPID keys (pywebpush).",
         )
     return {"status": "sent"}
+
+
+# ==========================================
+# Batch D: Injuries, News & Multi-Season H2H
+# (SQLite-backed for Web App & Future Discord Bot)
+# ==========================================
+import re as _re
+import xml.etree.ElementTree as _ET
+from email.utils import parsedate_to_datetime as _parsedate_to_datetime
+from db import (
+    sync_injuries_db,
+    query_injuries_db,
+    upsert_news_articles_db,
+    query_news_articles_db,
+    get_lifetime_matchup_db,
+    save_lifetime_matchup_db,
+)
+
+_NHL_TEAM_KEYWORDS: Dict[str, List[str]] = {
+    "ANA": ["ducks", "anaheim"],
+    "BOS": ["bruins", "boston"],
+    "BUF": ["sabres", "buffalo"],
+    "CGY": ["flames", "calgary"],
+    "CAR": ["hurricanes", "carolina"],
+    "CHI": ["blackhawks", "chicago"],
+    "COL": ["avalanche", "colorado"],
+    "CBJ": ["blue jackets", "columbus"],
+    "DAL": ["stars", "dallas"],
+    "DET": ["red wings", "detroit"],
+    "EDM": ["oilers", "edmonton"],
+    "FLA": ["panthers", "florida"],
+    "LAK": ["kings", "los angeles"],
+    "MIN": ["wild", "minnesota"],
+    "MTL": ["canadiens", "montreal", "habs"],
+    "NSH": ["predators", "nashville"],
+    "NJD": ["devils", "new jersey"],
+    "NYI": ["islanders"],
+    "NYR": ["rangers"],
+    "OTT": ["senators", "ottawa"],
+    "PHI": ["flyers", "philadelphia"],
+    "PIT": ["penguins", "pittsburgh"],
+    "SJS": ["sharks", "san jose"],
+    "SEA": ["kraken", "seattle"],
+    "STL": ["blues", "st. louis", "st louis"],
+    "TBL": ["lightning", "tampa bay", "tampa"],
+    "TOR": ["maple leafs", "leafs", "toronto"],
+    "UTA": ["utah", "mammoth"],
+    "VAN": ["canucks", "vancouver"],
+    "VGK": ["golden knights", "vegas"],
+    "WSH": ["capitals", "washington"],
+    "WPG": ["jets", "winnipeg"],
+}
+
+_ESPN_ABBR_FIX: Dict[str, str] = {
+    "LA": "LAK",
+    "SJ": "SJS",
+    "TB": "TBL",
+    "NJ": "NJD",
+    "UTAH": "UTA",
+    "MON": "MTL",
+    "CLB": "CBJ",
+    "WAS": "WSH",
+    "VEG": "VGK",
+    "NAS": "NSH",
+}
+
+
+def _resolve_nhl_abbr_from_espn(team_display: str, raw_abbr: str = "") -> Optional[str]:
+    clean_abbr = (raw_abbr or "").upper().strip()
+    if clean_abbr in _NHL_TEAM_KEYWORDS:
+        return clean_abbr
+    if clean_abbr in _ESPN_ABBR_FIX:
+        return _ESPN_ABBR_FIX[clean_abbr]
+    low = (team_display or "").lower()
+    for abbr, kws in _NHL_TEAM_KEYWORDS.items():
+        if any(kw in low for kw in kws):
+            return abbr
+    return None
+
+
+def _tag_teams_in_text(text_str: str) -> List[str]:
+    low = (text_str or "").lower()
+    found = []
+    for abbr, kws in _NHL_TEAM_KEYWORDS.items():
+        if any(_re.search(r"\b" + _re.escape(kw) + r"\b", low) for kw in kws):
+            found.append(abbr)
+    return found
+
+
+def _strip_html(raw: str) -> str:
+    if not raw:
+        return ""
+    cleaned = _re.sub(r"<[^>]+>", " ", raw)
+    cleaned = _re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:260]
+
+
+async def _refresh_injuries_if_stale():
+    if cache.get("injuries_refresh_gate"):
+        return
+    url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/injuries"
+    try:
+        res = await nhl_get(url)
+        if res.status_code != 200:
+            return
+        data = res.json()
+        records: List[Dict[str, Any]] = []
+        for team_block in data.get("injuries") or []:
+            t_display = team_block.get("displayName") or ""
+            t_abbr = _resolve_nhl_abbr_from_espn(t_display, team_block.get("abbreviation") or "")
+            if not t_abbr:
+                continue
+            for inj in team_block.get("injuries") or []:
+                athlete = inj.get("athlete") or {}
+                p_name = athlete.get("displayName") or "Player"
+                p_id = athlete.get("id") or p_name.lower().replace(" ", "_")
+                pos = (athlete.get("position") or {}).get("abbreviation")
+                headshot = (athlete.get("headshot") or {}).get("href")
+                status = inj.get("status") or "Out"
+                short_c = inj.get("shortComment") or ""
+                long_c = inj.get("longComment") or ""
+                details = inj.get("details") or {}
+                ret_date = details.get("returnDate")
+                if not short_c and details.get("type"):
+                    short_c = str(details.get("type"))
+                records.append({
+                    "sourceKey": f"espn:{t_abbr}:{p_id}",
+                    "teamAbbr": t_abbr,
+                    "playerName": p_name,
+                    "position": pos,
+                    "status": status,
+                    "shortComment": short_c,
+                    "longComment": long_c,
+                    "returnDate": ret_date,
+                    "headshot": headshot,
+                })
+        if records:
+            sync_injuries_db(records)
+            cache.set("injuries_refresh_gate", True, ttl=900)
+    except Exception as e:
+        print(f"[Injuries] refresh failed: {e}")
+
+
+@app.get("/injuries")
+async def get_injuries(
+    team: Optional[str] = None,
+    since: Optional[str] = None,
+    include_inactive: bool = False,
+):
+    """
+    Returns persisted NHL injury reports (refreshed every 15 min from ESPN).
+    Supports ?team=EDM and ?since=<ISO timestamp> for companion Discord bot change-polling.
+    """
+    await _refresh_injuries_if_stale()
+    items = query_injuries_db(team_abbr=team, since_iso=since, include_inactive=include_inactive)
+    return {"count": len(items), "injuries": items}
+
+
+async def _refresh_news_if_stale():
+    if cache.get("news_refresh_gate"):
+        return
+    feeds = [
+        ("ESPN", "https://www.espn.com/espn/rss/nhl/news"),
+        ("Sportsnet", "https://www.sportsnet.ca/hockey/nhl/feed/"),
+    ]
+    all_items: List[Dict[str, Any]] = []
+    for source_name, feed_url in feeds:
+        try:
+            res = await nhl_get(feed_url)
+            if res.status_code != 200 or not res.text:
+                continue
+            root = _ET.fromstring(res.text)
+            for item in root.findall(".//item")[:35]:
+                title = (item.findtext("title") or "").strip()
+                link = (item.findtext("link") or "").strip()
+                guid = (item.findtext("guid") or link or title).strip()
+                desc_raw = item.findtext("description") or ""
+                pub_raw = item.findtext("pubDate") or ""
+                if not title or not link:
+                    continue
+                pub_dt = datetime.utcnow()
+                if pub_raw:
+                    try:
+                        parsed = _parsedate_to_datetime(pub_raw)
+                        pub_dt = parsed.replace(tzinfo=None)
+                    except Exception:
+                        pass
+                summary = _strip_html(desc_raw)
+                teams = _tag_teams_in_text(f"{title} {summary}")
+                all_items.append({
+                    "guid": guid,
+                    "title": title,
+                    "url": link,
+                    "source": source_name,
+                    "summary": summary,
+                    "publishedAt": pub_dt,
+                    "teams": teams,
+                })
+        except Exception as e:
+            print(f"[News] failed to fetch {source_name}: {e}")
+
+    if all_items:
+        upsert_news_articles_db(all_items)
+        cache.set("news_refresh_gate", True, ttl=600)
+
+
+@app.get("/news")
+async def get_news(
+    team: Optional[str] = None,
+    teams: Optional[str] = None,
+    limit: int = 15,
+    since: Optional[str] = None,
+):
+    """
+    Returns deduplicated, team-tagged NHL news articles from public RSS feeds.
+    Supports ?team=EDM, ?teams=EDM,CGY, ?limit=15, and ?since=<ISO timestamp> for Discord bots.
+    """
+    await _refresh_news_if_stale()
+    team_list: Optional[List[str]] = None
+    if team:
+        team_list = [team.upper()]
+    elif teams:
+        team_list = [t.strip().upper() for t in teams.split(",") if t.strip()]
+    items = query_news_articles_db(team_abbrs=team_list, limit=limit, since_iso=since)
+    return {"count": len(items), "articles": items}
+
+
+@app.get("/matchup/lifetime/{team_a}/{team_b}")
+async def get_lifetime_matchup(team_a: str, team_b: str):
+    """
+    Computes & caches multi-season (last 10 NHL seasons) head-to-head record
+    between two teams in SQLite, ready for both the web UI and Discord slash commands.
+    """
+    a = team_a.upper().strip()
+    b = team_b.upper().strip()
+    if a == b:
+        raise HTTPException(status_code=400, detail="Teams must be different.")
+
+    sorted_pair = sorted([a, b])
+    pair_key = f"{sorted_pair[0]}-{sorted_pair[1]}"
+
+    cached = get_lifetime_matchup_db(pair_key, max_age_hours=24)
+    if cached:
+        return cached
+
+    standings_data = await get_standings_now()
+    st_items = standings_data.get("standings", []) if isinstance(standings_data, dict) else []
+    cur_season_id = int(st_items[0].get("seasonId") or 20252026) if st_items else 20252026
+    cur_start_year = cur_season_id // 10000
+
+    # Last 10 NHL seasons
+    season_ids = [int(f"{y}{y + 1}") for y in range(cur_start_year - 9, cur_start_year + 1)]
+    sem = asyncio.Semaphore(4)
+
+    async def fetch_season_sched(sid: int):
+        async with sem:
+            try:
+                res = await nhl_get(f"https://api-web.nhle.com/v1/club-schedule-season/{sorted_pair[0]}/{sid}")
+                if res.status_code != 200:
+                    return []
+                return fix_double_encoding(res.json()).get("games") or []
+            except Exception:
+                return []
+
+    season_results = await asyncio.gather(*(fetch_season_sched(sid) for sid in season_ids))
+
+    t1, t2 = sorted_pair[0], sorted_pair[1]
+    t1_wins = 0
+    t2_wins = 0
+    t1_otl = 0
+    t2_otl = 0
+    t1_gf = 0
+    t2_gf = 0
+    playoff_games = 0
+    recent_meetings: List[Dict[str, Any]] = []
+
+    for games in season_results:
+        for g in games:
+            gtype = g.get("gameType")
+            if gtype not in (2, 3):
+                continue
+            gstate = str(g.get("gameState") or "").upper()
+            if gstate not in ("FINAL", "OFF", "OVER"):
+                continue
+            away_t = g.get("awayTeam") or {}
+            home_t = g.get("homeTeam") or {}
+            away_ab = away_t.get("abbrev")
+            home_ab = home_t.get("abbrev")
+            if {away_ab, home_ab} != {t1, t2}:
+                continue
+            a_score = away_t.get("score")
+            h_score = home_t.get("score")
+            if a_score is None or h_score is None:
+                continue
+
+            if gtype == 3:
+                playoff_games += 1
+
+            t1_score = a_score if away_ab == t1 else h_score
+            t2_score = h_score if away_ab == t1 else a_score
+            t1_gf += int(t1_score)
+            t2_gf += int(t2_score)
+
+            last_period = str((g.get("gameOutcome") or {}).get("lastPeriodType") or "REG").upper()
+            is_extra = last_period in ("OT", "SO")
+
+            if t1_score > t2_score:
+                t1_wins += 1
+                if is_extra:
+                    t2_otl += 1
+            elif t2_score > t1_score:
+                t2_wins += 1
+                if is_extra:
+                    t1_otl += 1
+
+            recent_meetings.append({
+                "id": g.get("id"),
+                "date": g.get("gameDate"),
+                "gameType": gtype,
+                "awayAbbr": away_ab,
+                "homeAbbr": home_ab,
+                "awayScore": a_score,
+                "homeScore": h_score,
+                "lastPeriodType": last_period,
+            })
+
+    recent_meetings.sort(key=lambda x: x.get("date") or "", reverse=True)
+
+    payload = {
+        "pairKey": pair_key,
+        "seasonsSpan": f"{cur_start_year - 9}–{cur_start_year + 1}",
+        "totalGames": t1_wins + t2_wins,
+        "playoffGames": playoff_games,
+        "teams": {
+            t1: {"wins": t1_wins, "losses": t2_wins - t1_otl, "otLosses": t1_otl, "goalsFor": t1_gf},
+            t2: {"wins": t2_wins, "losses": t1_wins - t2_otl, "otLosses": t2_otl, "goalsFor": t2_gf},
+        },
+        "recentMeetings": recent_meetings[:5],
+    }
+
+    save_lifetime_matchup_db(pair_key, payload)
+    return payload
+
 
 
 if __name__ == "__main__":

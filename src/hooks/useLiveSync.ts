@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { WS_BASE } from "../utils/api";
-import type { NHLGame, Shot, PlayEvent, TimeoutsInfo, PowerPlayInfo } from "../types";
+import type { NHLGame, Shot, PlayEvent, TimeoutsInfo, PowerPlayInfo, ShootoutInfo } from "../types";
 
 export interface GameLivePayload {
   shots: Shot[];
@@ -20,6 +20,7 @@ export interface GameLivePayload {
   };
   timeouts?: TimeoutsInfo | null;
   powerPlay?: PowerPlayInfo | null;
+  shootout?: ShootoutInfo | null;
   boxscore?: {
     homeTeam?: { id: number; abbrev: string; name?: { default: string }; score?: number; sog?: number };
     awayTeam?: { id: number; abbrev: string; name?: { default: string }; score?: number; sog?: number };

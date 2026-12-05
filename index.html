@@ -3,7 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Chel Statz</title>
+    <title>Chel Statz — Live NHL Analytics, xG Shot Maps &amp; Standings</title>
+    <meta
+      name="description"
+      content="Real-time NHL game tracker with live expected goals (xG) shot maps, win probability, play-by-play, penalty box tracking, schedules, standings trends, and team rosters."
+    />
+    <meta
+      name="keywords"
+      content="NHL live scores, hockey analytics, expected goals, xG shot map, NHL standings, NHL schedule, hockey win probability, Chel Statz"
+    />
+    <meta name="robots" content="index, follow" />
+
+    <!-- Open Graph / Social Sharing -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Chel Statz" />
+    <meta property="og:title" content="Chel Statz — Live NHL Analytics, xG Shot Maps &amp; Standings" />
+    <meta
+      property="og:description"
+      content="Track live NHL games with real-time xG shot maps, win probability, multi-game RedZone mode, and interactive standings trends."
+    />
+    <meta property="og:image" content="/pwa-512x512.png" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Chel Statz — Live NHL Analytics &amp; xG Shot Maps" />
+    <meta
+      name="twitter:description"
+      content="Real-time NHL scores, xG shot maps, live win probability, and standings trends."
+    />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
 
     <!-- Favicon -->
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
@@ -22,6 +50,18 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="ChelStatz" />
     <meta name="theme-color" content="#D8E4F0" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Chel Statz",
+        "applicationCategory": "SportsApplication",
+        "operatingSystem": "Web",
+        "description": "Real-time NHL game tracker with expected goals (xG) shot maps, live win probability, schedules, standings trends, and rosters."
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

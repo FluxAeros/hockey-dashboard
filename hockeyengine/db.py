@@ -640,3 +640,279 @@ def get_all_push_subscription_teams():
         return True, watch_all, teams
     finally:
         session.close()
+
+
+
+# ==========================================
+# Injuries, News & Lifetime H2H Persistence
+# (Shared by Web App & Future Discord Bot)
+# ==========================================
+
+class InjuryRecord(Base):
+    __tablename__ = "injuries"
+
+    id = Column(Integer, primary_key=True, index=True)
+    source_key = Column(String(120), unique=True, nullable=False, index=True)
+    team_abbr = Column(String(10), nullable=False, index=True)
+    player_name = Column(String(120), nullable=False)
+    position = Column(String(16), nullable=True)
+    status = Column(String(40), nullable=False, index=True)
+    short_comment = Column(Text, nullable=True)
+    long_comment = Column(Text, nullable=True)
+    return_date = Column(String(40), nullable=True)
+    headshot = Column(String(300), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    first_seen_at = Column(DateTime, default=datetime.datetime.utcnow)
+    status_changed_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "sourceKey": self.source_key,
+            "teamAbbr": self.team_abbr,
+            "playerName": self.player_name,
+            "position": self.position,
+            "status": self.status,
+            "shortComment": self.short_comment,
+            "longComment": self.long_comment,
+            "returnDate": self.return_date,
+            "headshot": self.headshot,
+            "isActive": bool(self.is_active),
+            "firstSeenAt": self.first_seen_at.isoformat() if self.first_seen_at else None,
+            "statusChangedAt": self.status_changed_at.isoformat() if self.status_changed_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class NewsArticle(Base):
+    __tablename__ = "news_articles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    guid = Column(String(300), unique=True, nullable=False, index=True)
+    title = Column(String(300), nullable=False)
+    url = Column(String(500), nullable=False)
+    source = Column(String(60), nullable=False, index=True)
+    summary = Column(Text, nullable=True)
+    published_at = Column(DateTime, nullable=True, index=True)
+    team_abbrs_json = Column(Text, default="[]")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        try:
+            teams = json.loads(self.team_abbrs_json or "[]")
+        except Exception:
+            teams = []
+        return {
+            "id": self.id,
+            "guid": self.guid,
+            "title": self.title,
+            "url": self.url,
+            "source": self.source,
+            "summary": self.summary,
+            "publishedAt": self.published_at.isoformat() if self.published_at else None,
+            "teams": teams,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class LifetimeMatchupCache(Base):
+    __tablename__ = "lifetime_matchups"
+
+    pair_key = Column(String(20), primary_key=True, index=True)
+    payload_json = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+Base.metadata.create_all(bind=engine)
+
+
+def sync_injuries_db(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Upsert active injury records, mark missing ones inactive, and bump status_changed_at
+    only when a new injury appears or an existing player's status changes.
+    """
+    session = SessionLocal()
+    now = datetime.datetime.utcnow()
+    try:
+        existing_rows = session.query(InjuryRecord).all()
+        existing_map = {r.source_key: r for r in existing_rows}
+        seen_keys = set()
+
+        for rec in records:
+            sk = rec["sourceKey"]
+            seen_keys.add(sk)
+            row = existing_map.get(sk)
+            if row:
+                status_changed = (row.status != rec["status"]) or (not row.is_active)
+                row.team_abbr = rec["teamAbbr"]
+                row.player_name = rec["playerName"]
+                row.position = rec.get("position")
+                row.status = rec["status"]
+                row.short_comment = rec.get("shortComment")
+                row.long_comment = rec.get("longComment")
+                row.return_date = rec.get("returnDate")
+                row.headshot = rec.get("headshot")
+                row.is_active = True
+                row.updated_at = now
+                if status_changed:
+                    row.status_changed_at = now
+            else:
+                session.add(
+                    InjuryRecord(
+                        source_key=sk,
+                        team_abbr=rec["teamAbbr"],
+                        player_name=rec["playerName"],
+                        position=rec.get("position"),
+                        status=rec["status"],
+                        short_comment=rec.get("shortComment"),
+                        long_comment=rec.get("longComment"),
+                        return_date=rec.get("returnDate"),
+                        headshot=rec.get("headshot"),
+                        is_active=True,
+                        first_seen_at=now,
+                        status_changed_at=now,
+                        updated_at=now,
+                    )
+                )
+
+        # Mark previously active injuries no longer on the report as inactive (recovered)
+        for sk, row in existing_map.items():
+            if row.is_active and sk not in seen_keys:
+                row.is_active = False
+                row.status = "Recovered"
+                row.status_changed_at = now
+                row.updated_at = now
+
+        session.commit()
+        active = (
+            session.query(InjuryRecord)
+            .filter(InjuryRecord.is_active == True)
+            .order_by(InjuryRecord.team_abbr, InjuryRecord.player_name)
+            .all()
+        )
+        return [r.to_dict() for r in active]
+    except Exception as e:
+        session.rollback()
+        print(f"Error syncing injuries: {e}")
+        return []
+    finally:
+        session.close()
+
+
+def query_injuries_db(
+    team_abbr: Optional[str] = None,
+    since_iso: Optional[str] = None,
+    include_inactive: bool = False,
+) -> List[Dict[str, Any]]:
+    session = SessionLocal()
+    try:
+        q = session.query(InjuryRecord)
+        if not include_inactive:
+            q = q.filter(InjuryRecord.is_active == True)
+        if team_abbr:
+            q = q.filter(InjuryRecord.team_abbr == team_abbr.upper())
+        if since_iso:
+            try:
+                since_dt = datetime.datetime.fromisoformat(since_iso.replace("Z", ""))
+                q = q.filter(InjuryRecord.status_changed_at >= since_dt)
+            except Exception:
+                pass
+        rows = q.order_by(desc(InjuryRecord.status_changed_at), InjuryRecord.player_name).all()
+        return [r.to_dict() for r in rows]
+    finally:
+        session.close()
+
+
+def upsert_news_articles_db(items: List[Dict[str, Any]]) -> None:
+    session = SessionLocal()
+    now = datetime.datetime.utcnow()
+    try:
+        for item in items:
+            guid = item.get("guid")
+            if not guid:
+                continue
+            existing = session.query(NewsArticle).filter(NewsArticle.guid == guid).first()
+            if existing:
+                continue
+            pub_dt = item.get("publishedAt")
+            if isinstance(pub_dt, str):
+                try:
+                    pub_dt = datetime.datetime.fromisoformat(pub_dt.replace("Z", ""))
+                except Exception:
+                    pub_dt = now
+            session.add(
+                NewsArticle(
+                    guid=guid[:300],
+                    title=(item.get("title") or "")[:300],
+                    url=(item.get("url") or "")[:500],
+                    source=(item.get("source") or "NHL")[:60],
+                    summary=item.get("summary"),
+                    published_at=pub_dt or now,
+                    team_abbrs_json=json.dumps(item.get("teams") or []),
+                    created_at=now,
+                )
+            )
+        session.commit()
+    except Exception as e:
+        session.rollback()
+        print(f"Error upserting news articles: {e}")
+    finally:
+        session.close()
+
+
+def query_news_articles_db(
+    team_abbrs: Optional[List[str]] = None,
+    limit: int = 20,
+    since_iso: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    session = SessionLocal()
+    try:
+        q = session.query(NewsArticle)
+        if since_iso:
+            try:
+                since_dt = datetime.datetime.fromisoformat(since_iso.replace("Z", ""))
+                q = q.filter(NewsArticle.created_at >= since_dt)
+            except Exception:
+                pass
+        rows = q.order_by(desc(NewsArticle.published_at), desc(NewsArticle.created_at)).limit(200).all()
+        results = [r.to_dict() for r in rows]
+        if team_abbrs:
+            target = {t.upper() for t in team_abbrs if t}
+            results = [r for r in results if target.intersection(set(r.get("teams") or []))]
+        return results[: max(1, min(limit, 50))]
+    finally:
+        session.close()
+
+
+def get_lifetime_matchup_db(pair_key: str, max_age_hours: int = 24) -> Optional[Dict[str, Any]]:
+    session = SessionLocal()
+    try:
+        row = session.query(LifetimeMatchupCache).filter(LifetimeMatchupCache.pair_key == pair_key).first()
+        if not row:
+            return None
+        if row.updated_at and (datetime.datetime.utcnow() - row.updated_at).total_seconds() > max_age_hours * 3600:
+            return None
+        return json.loads(row.payload_json)
+    except Exception:
+        return None
+    finally:
+        session.close()
+
+
+def save_lifetime_matchup_db(pair_key: str, payload: Dict[str, Any]) -> None:
+    session = SessionLocal()
+    try:
+        now = datetime.datetime.utcnow()
+        row = session.query(LifetimeMatchupCache).filter(LifetimeMatchupCache.pair_key == pair_key).first()
+        if row:
+            row.payload_json = json.dumps(payload)
+            row.updated_at = now
+        else:
+            session.add(LifetimeMatchupCache(pair_key=pair_key, payload_json=json.dumps(payload), updated_at=now))
+        session.commit()
+    except Exception as e:
+        session.rollback()
+        print(f"Error saving lifetime matchup: {e}")
+    finally:
+        session.close()
