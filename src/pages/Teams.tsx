@@ -94,38 +94,31 @@ export default function Teams() {
     setSelectedCupYear(null);
     setRosterTab("forwards");
 
-    // Fetch head coach, injury report & latest team news in background
-    fetch(`${API_BASE}/team/${abbr}/coach`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: TeamCoachInfo | null) => {
-        if (d && d.teamAbbr === abbr) setCoachInfo(d);
-      })
-      .catch(() => {});
-
-    fetch(`${API_BASE}/injuries?team=${abbr}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (Array.isArray(d?.injuries)) setTeamInjuries(d.injuries);
-      })
-      .catch(() => {});
-
-    fetch(`${API_BASE}/news?team=${abbr}&limit=5`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (Array.isArray(d?.articles)) setTeamNews(d.articles);
-      })
-      .catch(() => {});
-
     try {
-      const res = await fetch(`${API_BASE}/roster/${abbr}`);
+      const res = await fetch(`${API_BASE}/team/${abbr}/overview`);
       if (res.status === 429) throw new Error("Too many requests to NHL API. Please wait a moment.");
-      if (!res.ok) throw new Error("Failed to load roster");
-      const data = await res.json();
-      setRoster({
-        forwards: data.forwards || [],
-        defensemen: data.defensemen || [],
-        goalies: data.goalies || []
-      });
+      if (res.ok) {
+        const data = await res.json();
+        const r = data.roster || {};
+        setRoster({
+          forwards: r.forwards || [],
+          defensemen: r.defensemen || [],
+          goalies: r.goalies || [],
+        });
+        if (data.coach) setCoachInfo(data.coach);
+        if (Array.isArray(data.injuries)) setTeamInjuries(data.injuries);
+        if (Array.isArray(data.news)) setTeamNews(data.news);
+      } else {
+        // Fallback to standalone roster endpoint if backend hasn't been updated yet
+        const fallback = await fetch(`${API_BASE}/roster/${abbr}`);
+        if (!fallback.ok) throw new Error("Failed to load roster");
+        const data = await fallback.json();
+        setRoster({
+          forwards: data.forwards || [],
+          defensemen: data.defensemen || [],
+          goalies: data.goalies || [],
+        });
+      }
     } catch (err: any) {
       setError(err.message || "Could not load roster for " + abbr);
     } finally {

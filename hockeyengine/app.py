@@ -3264,7 +3264,30 @@ async def get_lifetime_matchup(team_a: str, team_b: str):
 
 
 
+@app.get("/team/{team_abbr}/overview")
+async def get_team_overview(team_abbr: str):
+    """
+    Combined team detail endpoint (roster + coach + injuries + latest news) in one HTTP response,
+    avoiding parallel-stream contention over Tailscale Funnel / reverse proxies.
+    """
+    abbr = team_abbr.upper().strip()
+    roster_res, coach_res, injuries_res, news_res = await asyncio.gather(
+        get_roster(abbr),
+        get_team_coach(abbr),
+        get_injuries(team=abbr),
+        get_news(team=abbr, limit=5),
+        return_exceptions=True,
+    )
+    return {
+        "teamAbbr": abbr,
+        "roster": roster_res if not isinstance(roster_res, Exception) else {"forwards": [], "defensemen": [], "goalies": []},
+        "coach": coach_res if not isinstance(coach_res, Exception) else None,
+        "injuries": injuries_res.get("injuries", []) if isinstance(injuries_res, dict) else [],
+        "news": news_res.get("articles", []) if isinstance(news_res, dict) else [],
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port, timeout_keep_alive=75)
