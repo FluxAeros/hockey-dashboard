@@ -1,13 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import type { NHLGame } from "../types";
-import { GameCard } from "../components/GameCard";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import type { NHLGame, StandingsResponse } from "../types";
+import { ScheduleGameRow } from "../components/ScheduleGameRow";
 import { useNavigate } from "react-router-dom";
-import { formatLocalDateString, shiftDate, todayDateString } from "../utils/helpers";
-import { ChevronLeft, ChevronRight, ChevronDown, Filter, Star, X } from "lucide-react";
+import { formatLocalDateString, isGameActiveLive, shiftDate, todayDateString } from "../utils/helpers";
+import { ChevronLeft, ChevronRight, ChevronDown, Filter, SlidersHorizontal, Star, X } from "lucide-react";
 import { NHL_TEAMS_METADATA, CONFERENCES } from "../utils/nhlDivisions";
 import { useAuth } from "../context/AuthContext";
-
 import { API_BASE } from "../utils/api";
+import "./Schedule.css";
 
 interface GameDay {
   date: string;
@@ -16,31 +16,84 @@ interface GameDay {
   games: NHLGame[];
 }
 
+const GAME_TYPE_FILTERS: Array<{ id: "ALL" | "1" | "2" | "3"; label: string }> = [
+  { id: "ALL", label: "All" },
+  { id: "2", label: "Regular" },
+  { id: "1", label: "Preseason" },
+  { id: "3", label: "Playoffs" },
+];
+
+const CONF_DIVISIONS: Record<string, string[]> = {
+  Eastern: ["Atlantic", "Metropolitan"],
+  Western: ["Central", "Pacific"],
+};
+
+function sortGamesByStatus(games: NHLGame[]): NHLGame[] {
+  const rank = (g: NHLGame) => {
+    const s = (g.gameState || "").toUpperCase();
+    if (s === "LIVE" || s === "CRIT") return 0;
+    if (["FINAL", "OFF", "OVER"].includes(s)) return 2;
+    return 1;
+  };
+  return [...games].sort((a, b) => {
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    return (a.startTimeUTC || "").localeCompare(b.startTimeUTC || "");
+  });
+}
+
 export default function Schedule() {
   const navigate = useNavigate();
   const { favorites, isFavorite } = useAuth();
+  const nhlToday = todayDateString();
 
   const [currentDate, setCurrentDate] = useState<string>(() => {
-    return sessionStorage.getItem("schedule_date") || todayDateString();
+    return sessionStorage.getItem("schedule_date") || nhlToday;
   });
 
   useEffect(() => {
     sessionStorage.setItem("schedule_date", currentDate);
   }, [currentDate]);
+
   const [scheduleWeek, setScheduleWeek] = useState<GameDay[]>([]);
   const [nextStartDate, setNextStartDate] = useState<string | null>(null);
   const [previousStartDate, setPreviousStartDate] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Day focus ("ALL" = show whole week, or a specific YYYY-MM-DD in the 7-day strip)
+  const [focusedDate, setFocusedDate] = useState<string>("ALL");
+
   // Filters
   const [gameTypeFilter, setGameTypeFilter] = useState<"ALL" | "1" | "2" | "3">("ALL");
   const [selectedConference, setSelectedConference] = useState<string>("ALL");
   const [selectedDivision, setSelectedDivision] = useState<string>("ALL");
   const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
 
   const [searchingNext, setSearchingNext] = useState<boolean>(false);
   const [collapsedDays, setCollapsedDays] = useState<Set<string>>(new Set());
+  const [teamRecords, setTeamRecords] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_BASE}/standings/now`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: StandingsResponse | null) => {
+        if (cancelled || !d?.standings) return;
+        const map: Record<string, string> = {};
+        for (const s of d.standings) {
+          const abbr = s.teamAbbrev?.default;
+          if (abbr) map[abbr] = `${s.wins}-${s.losses}-${s.otLosses}`;
+        }
+        setTeamRecords(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const toggleDayCollapsed = (date: string) => {
     setCollapsedDays((prev) => {
@@ -52,7 +105,6 @@ export default function Schedule() {
   };
 
   const navDirectionRef = useRef<"forward" | "backward">("forward");
-
   const scheduleReqIdRef = useRef<number>(0);
 
   const fetchSchedule = useCallback(async (dateStr: string) => {
@@ -67,7 +119,7 @@ export default function Schedule() {
         if (!res.ok) throw new Error("Failed to load schedule");
         const data = await res.json();
         if (reqId !== scheduleReqIdRef.current) return;
-        
+
         const week: GameDay[] = data.gameWeek || [];
         const nextStart = data.nextStartDate || null;
         const prevStart = data.previousStartDate || null;
@@ -76,7 +128,7 @@ export default function Schedule() {
         setPreviousStartDate(prevStart);
 
         const totalGamesInWeek = week.reduce(
-          (sum, d) => sum + (d.numberOfGames || (d.games ? d.games.length : 0)), 
+          (sum, d) => sum + (d.numberOfGames || (d.games ? d.games.length : 0)),
           0
         );
 
@@ -93,13 +145,13 @@ export default function Schedule() {
         }
 
         setScheduleWeek(week);
+        setFocusedDate("ALL");
         setLoading(false);
         return;
       } catch {
         if (reqId !== scheduleReqIdRef.current) return;
         if (attempt < maxAttempts - 1) {
-          const delayMs = 700 * (attempt + 1);
-          await new Promise(resolve => setTimeout(resolve, delayMs));
+          await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
         } else {
           setError("Could not load schedule from NHL API.");
           setLoading(false);
@@ -112,300 +164,196 @@ export default function Schedule() {
     fetchSchedule(currentDate);
   }, [currentDate, fetchSchedule]);
 
-  const GAME_TYPE_FILTERS: Array<{ id: "ALL" | "1" | "2" | "3"; label: string }> = [
-    { id: "ALL", label: "All Types" },
-    { id: "2", label: "Regular Season" },
-    { id: "1", label: "Preseason" },
-    { id: "3", label: "Playoffs" },
-  ];
+  const matchesFilter = useCallback(
+    (
+      game: NHLGame,
+      typeFilter: "ALL" | "1" | "2" | "3" = gameTypeFilter,
+      confFilter: string = selectedConference,
+      divFilter: string = selectedDivision,
+      favOnly: boolean = favoritesOnly
+    ): boolean => {
+      if (typeFilter !== "ALL" && String(game.gameType) !== typeFilter) return false;
 
-  // Divisions that belong to each conference
-  const CONF_DIVISIONS: Record<string, string[]> = {
-    Eastern: ["Atlantic", "Metropolitan"],
-    Western: ["Central", "Pacific"],
-  };
+      const awayAbbr = game.awayTeam?.abbrev;
+      const homeAbbr = game.homeTeam?.abbrev;
+      const awayMeta = awayAbbr ? NHL_TEAMS_METADATA[awayAbbr] : undefined;
+      const homeMeta = homeAbbr ? NHL_TEAMS_METADATA[homeAbbr] : undefined;
 
-  // Helper filter function for each game
-  const matchesFilter = useCallback((
-    game: NHLGame,
-    typeFilter: "ALL" | "1" | "2" | "3" = gameTypeFilter,
-    confFilter: string = selectedConference,
-    divFilter: string = selectedDivision,
-    favOnly: boolean = favoritesOnly
-  ): boolean => {
-    // 1. Game Type
-    if (typeFilter !== "ALL" && String(game.gameType) !== typeFilter) {
-      return false;
-    }
+      if (favOnly && !isFavorite(awayAbbr) && !isFavorite(homeAbbr)) return false;
 
-    const awayAbbr = game.awayTeam?.abbrev;
-    const homeAbbr = game.homeTeam?.abbrev;
-    const awayMeta = awayAbbr ? NHL_TEAMS_METADATA[awayAbbr] : undefined;
-    const homeMeta = homeAbbr ? NHL_TEAMS_METADATA[homeAbbr] : undefined;
-
-    // 2. Favorites only
-    if (favOnly) {
-      if (!isFavorite(awayAbbr) && !isFavorite(homeAbbr)) {
-        return false;
+      if (confFilter !== "ALL") {
+        if (awayMeta?.conference !== confFilter && homeMeta?.conference !== confFilter) return false;
       }
-    }
 
-    // 3. Conference
-    if (confFilter !== "ALL") {
-      const matchAway = awayMeta?.conference === confFilter;
-      const matchHome = homeMeta?.conference === confFilter;
-      if (!matchAway && !matchHome) {
-        return false;
+      if (divFilter !== "ALL") {
+        if (awayMeta?.division !== divFilter && homeMeta?.division !== divFilter) return false;
       }
-    }
 
-    // 4. Division
-    if (divFilter !== "ALL") {
-      const matchAway = awayMeta?.division === divFilter;
-      const matchHome = homeMeta?.division === divFilter;
-      if (!matchAway && !matchHome) {
-        return false;
-      }
-    }
+      return true;
+    },
+    [gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, isFavorite]
+  );
 
-    return true;
-  }, [gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, isFavorite]);
+  const findNextMatchingWeek = useCallback(
+    async (
+      startDate: string,
+      direction: "forward" | "backward" = "forward",
+      typeFilter: "ALL" | "1" | "2" | "3" = gameTypeFilter,
+      confFilter: string = selectedConference,
+      divFilter: string = selectedDivision,
+      favOnly: boolean = favoritesOnly,
+      allowOpposite = true
+    ): Promise<string | null> => {
+      const searchDirection = async (start: string, dir: "forward" | "backward", maxAttempts = 35) => {
+        let cursor: string | null = start;
+        let attempts = 0;
 
-  const findNextMatchingWeek = useCallback(async (
-    startDate: string,
-    direction: "forward" | "backward" = "forward",
-    typeFilter: "ALL" | "1" | "2" | "3" = gameTypeFilter,
-    confFilter: string = selectedConference,
-    divFilter: string = selectedDivision,
-    favOnly: boolean = favoritesOnly,
-    allowOpposite = true
-  ): Promise<string | null> => {
-    const searchDirection = async (start: string, dir: "forward" | "backward", maxAttempts = 35) => {
-      let cursor: string | null = start;
-      let attempts = 0;
+        while (cursor && attempts < maxAttempts) {
+          attempts++;
+          try {
+            const res = await fetch(`${API_BASE}/schedule/${cursor}`);
+            if (!res.ok) break;
+            const data = await res.json();
+            const week: GameDay[] = data.gameWeek || [];
 
-      while (cursor && attempts < maxAttempts) {
-        attempts++;
-        try {
-          const res = await fetch(`${API_BASE}/schedule/${cursor}`);
-          if (!res.ok) break;
-          const data = await res.json();
-          const week: GameDay[] = data.gameWeek || [];
+            const matchingDay = week.find((day) =>
+              (day.games || []).some((g) => matchesFilter(g, typeFilter, confFilter, divFilter, favOnly))
+            );
+            if (matchingDay) return cursor;
 
-          const matchingDay = week.find((day) =>
-            (day.games || []).some((g) =>
-              matchesFilter(g, typeFilter, confFilter, divFilter, favOnly)
-            )
-          );
+            const nextCursor: string | null =
+              dir === "forward"
+                ? data.nextStartDate || shiftDate(cursor, 7)
+                : data.previousStartDate || shiftDate(cursor, -7);
 
-          if (matchingDay) {
-            return matchingDay.date;
+            if (!nextCursor || nextCursor === cursor) break;
+            cursor = nextCursor;
+          } catch {
+            break;
           }
-
-          if (dir === "forward") {
-            if (data.nextStartDate && data.nextStartDate > cursor) {
-              cursor = data.nextStartDate;
-            } else {
-              cursor = shiftDate(cursor, 7);
-            }
-          } else {
-            if (data.previousStartDate && data.previousStartDate < cursor) {
-              cursor = data.previousStartDate;
-            } else {
-              cursor = shiftDate(cursor, -7);
-            }
-          }
-        } catch {
-          break;
         }
+        return null;
+      };
+
+      const found = await searchDirection(startDate, direction);
+      if (found) return found;
+      if (allowOpposite) {
+        const oppDir = direction === "forward" ? "backward" : "forward";
+        return searchDirection(shiftDate(startDate, oppDir === "forward" ? 7 : -7), oppDir, 20);
       }
       return null;
-    };
+    },
+    [gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, matchesFilter]
+  );
 
-    const primaryResult = await searchDirection(startDate, direction, 35);
-    if (primaryResult) return primaryResult;
-
-    if (allowOpposite) {
-      const oppositeDir = direction === "forward" ? "backward" : "forward";
-      return await searchDirection(startDate, oppositeDir, 35);
-    }
-
-    return null;
-  }, [matchesFilter, gameTypeFilter, selectedConference, selectedDivision, favoritesOnly]);
-
-  const handleGameTypeClick = async (newType: "ALL" | "1" | "2" | "3") => {
-    setGameTypeFilter(newType);
-    if (newType === "ALL") return;
-
-    const hasMatch = scheduleWeek.some((day) =>
-      (day.games || []).some((g) =>
-        matchesFilter(g, newType, selectedConference, selectedDivision, favoritesOnly)
-      )
+  const maybeJumpForFilter = async (
+    nextType: "ALL" | "1" | "2" | "3",
+    nextConf: string,
+    nextDiv: string,
+    nextFav: boolean
+  ) => {
+    const hasMatchInWeek = scheduleWeek.some((day) =>
+      (day.games || []).some((g) => matchesFilter(g, nextType, nextConf, nextDiv, nextFav))
     );
-
-    if (!hasMatch) {
+    if (!hasMatchInWeek && scheduleWeek.length > 0) {
       setSearchingNext(true);
       const nextDate = await findNextMatchingWeek(
-        currentDate,
+        nextStartDate || shiftDate(currentDate, 7),
         "forward",
-        newType,
-        selectedConference,
-        selectedDivision,
-        favoritesOnly,
+        nextType,
+        nextConf,
+        nextDiv,
+        nextFav,
         true
       );
       setSearchingNext(false);
-      if (nextDate) {
-        setCurrentDate(nextDate);
-      }
+      if (nextDate) setCurrentDate(nextDate);
+    }
+  };
+
+  const handleGameTypeClick = async (typeId: "ALL" | "1" | "2" | "3") => {
+    setGameTypeFilter(typeId);
+    if (typeId !== "ALL") {
+      await maybeJumpForFilter(typeId, selectedConference, selectedDivision, favoritesOnly);
     }
   };
 
   const handleConferenceClick = async (conf: string) => {
-    if (selectedConference === conf) {
-      // Toggle off — deselect both conference and division
-      setSelectedConference("ALL");
-      setSelectedDivision("ALL");
-    } else {
-      setSelectedConference(conf);
-      let targetDiv = selectedDivision;
-      if (selectedDivision !== "ALL" && !CONF_DIVISIONS[conf]?.includes(selectedDivision)) {
-        targetDiv = "ALL";
-        setSelectedDivision("ALL");
-      }
-
-      const hasMatch = scheduleWeek.some((day) =>
-        (day.games || []).some((g) =>
-          matchesFilter(g, gameTypeFilter, conf, targetDiv, favoritesOnly)
-        )
-      );
-
-      if (!hasMatch) {
-        setSearchingNext(true);
-        const nextDate = await findNextMatchingWeek(
-          currentDate,
-          "forward",
-          gameTypeFilter,
-          conf,
-          targetDiv,
-          favoritesOnly,
-          true
-        );
-        setSearchingNext(false);
-        if (nextDate) {
-          setCurrentDate(nextDate);
-        }
-      }
+    const nextConf = selectedConference === conf ? "ALL" : conf;
+    setSelectedConference(nextConf);
+    setSelectedDivision("ALL");
+    if (nextConf !== "ALL") {
+      await maybeJumpForFilter(gameTypeFilter, nextConf, "ALL", favoritesOnly);
     }
   };
 
   const handleDivisionClick = async (div: string) => {
-    const newDiv = selectedDivision === div ? "ALL" : div;
-    setSelectedDivision(newDiv);
-
-    if (newDiv !== "ALL") {
-      const hasMatch = scheduleWeek.some((day) =>
-        (day.games || []).some((g) =>
-          matchesFilter(g, gameTypeFilter, selectedConference, newDiv, favoritesOnly)
-        )
-      );
-
-      if (!hasMatch) {
-        setSearchingNext(true);
-        const nextDate = await findNextMatchingWeek(
-          currentDate,
-          "forward",
-          gameTypeFilter,
-          selectedConference,
-          newDiv,
-          favoritesOnly,
-          true
-        );
-        setSearchingNext(false);
-        if (nextDate) {
-          setCurrentDate(nextDate);
-        }
-      }
+    const nextDiv = selectedDivision === div ? "ALL" : div;
+    setSelectedDivision(nextDiv);
+    if (nextDiv !== "ALL") {
+      await maybeJumpForFilter(gameTypeFilter, selectedConference, nextDiv, favoritesOnly);
     }
   };
 
   const handleFavoritesToggle = async () => {
-    const newFavs = !favoritesOnly;
-    setFavoritesOnly(newFavs);
-
-    if (newFavs) {
-      const hasMatch = scheduleWeek.some((day) =>
-        (day.games || []).some((g) =>
-          matchesFilter(g, gameTypeFilter, selectedConference, selectedDivision, true)
-        )
-      );
-
-      if (!hasMatch) {
-        setSearchingNext(true);
-        const nextDate = await findNextMatchingWeek(
-          currentDate,
-          "forward",
-          gameTypeFilter,
-          selectedConference,
-          selectedDivision,
-          true,
-          true
-        );
-        setSearchingNext(false);
-        if (nextDate) {
-          setCurrentDate(nextDate);
-        }
-      }
+    const nextFav = !favoritesOnly;
+    setFavoritesOnly(nextFav);
+    if (nextFav) {
+      await maybeJumpForFilter(gameTypeFilter, selectedConference, selectedDivision, true);
     }
   };
 
   const handlePrevWeek = async () => {
     navDirectionRef.current = "backward";
-    if (gameTypeFilter !== "ALL" || selectedConference !== "ALL" || selectedDivision !== "ALL" || favoritesOnly) {
+    const targetStart =
+      previousStartDate && previousStartDate < currentDate ? previousStartDate : shiftDate(currentDate, -7);
+    if (hasActiveFilters) {
       setSearchingNext(true);
-      const targetStart = previousStartDate && previousStartDate < currentDate
-        ? previousStartDate
-        : shiftDate(currentDate, -7);
-      const prevDate = await findNextMatchingWeek(targetStart, "backward", gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, false);
+      const prevDate = await findNextMatchingWeek(
+        targetStart,
+        "backward",
+        gameTypeFilter,
+        selectedConference,
+        selectedDivision,
+        favoritesOnly,
+        false
+      );
       setSearchingNext(false);
       if (prevDate) {
         setCurrentDate(prevDate);
         return;
       }
     }
-
-    if (previousStartDate && previousStartDate < currentDate) {
-      setCurrentDate(previousStartDate);
-    } else {
-      setCurrentDate(shiftDate(currentDate, -7));
-    }
+    setCurrentDate(targetStart);
   };
 
   const handleNextWeek = async () => {
     navDirectionRef.current = "forward";
-    if (gameTypeFilter !== "ALL" || selectedConference !== "ALL" || selectedDivision !== "ALL" || favoritesOnly) {
+    const targetStart = nextStartDate && nextStartDate > currentDate ? nextStartDate : shiftDate(currentDate, 7);
+    if (hasActiveFilters) {
       setSearchingNext(true);
-      const targetStart = nextStartDate && nextStartDate > currentDate
-        ? nextStartDate
-        : shiftDate(currentDate, 7);
-      const nextDate = await findNextMatchingWeek(targetStart, "forward", gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, false);
+      const nextDate = await findNextMatchingWeek(
+        targetStart,
+        "forward",
+        gameTypeFilter,
+        selectedConference,
+        selectedDivision,
+        favoritesOnly,
+        false
+      );
       setSearchingNext(false);
       if (nextDate) {
         setCurrentDate(nextDate);
         return;
       }
     }
-
-    if (nextStartDate && nextStartDate > currentDate) {
-      setCurrentDate(nextStartDate);
-    } else {
-      setCurrentDate(shiftDate(currentDate, 7));
-    }
+    setCurrentDate(targetStart);
   };
 
   const handleToday = () => {
     navDirectionRef.current = "forward";
-    setCurrentDate(todayDateString());
+    setCurrentDate(nhlToday);
+    setFocusedDate("ALL");
   };
 
   const handleJumpToNextMatching = async () => {
@@ -420,19 +368,33 @@ export default function Schedule() {
       true
     );
     setSearchingNext(false);
-    if (nextDate) {
-      setCurrentDate(nextDate);
-    }
+    if (nextDate) setCurrentDate(nextDate);
   };
 
-  const daysWithFilteredGames = scheduleWeek.map((day) => ({
-    ...day,
-    filteredGames: (day.games || []).filter((g) => matchesFilter(g)),
-  }));
+  const daysWithFilteredGames = useMemo(
+    () =>
+      scheduleWeek.map((day) => {
+        const filteredGames = sortGamesByStatus((day.games || []).filter((g) => matchesFilter(g)));
+        const liveCount = filteredGames.filter((g) => isGameActiveLive(g, g.gameState)).length;
+        return {
+          ...day,
+          filteredGames,
+          liveCount,
+        };
+      }),
+    [scheduleWeek, matchesFilter]
+  );
 
-  const totalFilteredGamesInWeek = daysWithFilteredGames.reduce(
-    (sum, day) => sum + day.filteredGames.length,
-    0
+  const visibleDays = useMemo(() => {
+    if (focusedDate === "ALL") {
+      return daysWithFilteredGames.filter((d) => d.filteredGames.length > 0);
+    }
+    return daysWithFilteredGames.filter((d) => d.date === focusedDate);
+  }, [daysWithFilteredGames, focusedDate]);
+
+  const totalFilteredGamesInWeek = useMemo(
+    () => daysWithFilteredGames.reduce((sum, d) => sum + d.filteredGames.length, 0),
+    [daysWithFilteredGames]
   );
 
   const weekRangeLabel =
@@ -443,11 +405,13 @@ export default function Schedule() {
         )}`
       : "";
 
-  const hasActiveFilters =
-    gameTypeFilter !== "ALL" ||
-    selectedConference !== "ALL" ||
-    selectedDivision !== "ALL" ||
-    favoritesOnly;
+  const activeFilterCount =
+    (gameTypeFilter !== "ALL" ? 1 : 0) +
+    (selectedConference !== "ALL" ? 1 : 0) +
+    (selectedDivision !== "ALL" ? 1 : 0) +
+    (favoritesOnly ? 1 : 0);
+
+  const hasActiveFilters = activeFilterCount > 0;
 
   const resetFilters = () => {
     setGameTypeFilter("ALL");
@@ -457,35 +421,52 @@ export default function Schedule() {
   };
 
   return (
-    <div className="schedule-page">
-      <div className="schedule-header">
-        <div className="schedule-title-group">
-          <div>
-            <h1 className="page-title">Schedule</h1>
-            {weekRangeLabel && <span className="schedule-week-range">{weekRangeLabel}</span>}
-          </div>
-          <div className="week-nav-controls">
-            <button className="date-nav-arrow" onClick={handlePrevWeek} title="Previous Game Week">
-              <ChevronLeft size={18} />
-            </button>
-            <button className="btn-secondary" onClick={handleToday}>
-              Current Week
-            </button>
-            <button className="date-nav-arrow" onClick={handleNextWeek} title="Next Game Week">
-              <ChevronRight size={18} />
-            </button>
-          </div>
+    <div className="sc-page">
+      {/* Top Header */}
+      <div className="sc-header">
+        <div className="sc-title-block">
+          <h1 className="page-title">Schedule</h1>
+          {weekRangeLabel && <p className="sc-week-range">{weekRangeLabel}</p>}
         </div>
 
-        {/* Enhanced Multi-Filter Control Bar */}
-        <div className="schedule-filter-bar">
-          <div className="filter-row">
-            {/* Game Type Filter */}
-            <div className="conference-filter">
+        <div className="sc-header-actions">
+          <div className="sc-week-nav">
+            <button type="button" className="sc-icon-btn" onClick={handlePrevWeek} title="Previous week" aria-label="Previous week">
+              <ChevronLeft size={17} />
+            </button>
+            <button type="button" className="sc-today-btn" onClick={handleToday}>
+              This Week
+            </button>
+            <button type="button" className="sc-icon-btn" onClick={handleNextWeek} title="Next week" aria-label="Next week">
+              <ChevronRight size={17} />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className={`sc-filter-toggle${filtersOpen || hasActiveFilters ? " active" : ""}`}
+            onClick={() => setFiltersOpen((o) => !o)}
+            aria-expanded={filtersOpen}
+          >
+            <SlidersHorizontal size={15} />
+            <span>Filters</span>
+            {activeFilterCount > 0 && <span className="sc-filter-count">{activeFilterCount}</span>}
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Filter Bar */}
+      {(filtersOpen || hasActiveFilters) && (
+        <div className="sc-filter-panel">
+          <div className="sc-filter-group">
+            <div className="sc-seg" role="tablist" aria-label="Game type">
               {GAME_TYPE_FILTERS.map((f) => (
                 <button
                   key={f.id}
-                  className={`conf-filter-btn ${gameTypeFilter === f.id ? "active" : ""}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={gameTypeFilter === f.id}
+                  className={gameTypeFilter === f.id ? "active" : ""}
                   onClick={() => handleGameTypeClick(f.id)}
                 >
                   {f.label}
@@ -493,88 +474,111 @@ export default function Schedule() {
               ))}
             </div>
 
-            {/* Followed Teams quick toggle */}
             {favorites.length > 0 && (
               <button
-                className={`filter-btn-fav ${favoritesOnly ? "active" : ""}`}
+                type="button"
+                className={`sc-chip${favoritesOnly ? " active fav" : ""}`}
                 onClick={handleFavoritesToggle}
-                title="Filter to my followed teams"
               >
-                <Star size={14} className={favoritesOnly ? "fill-amber text-amber" : ""} />
+                <Star size={13} className={favoritesOnly ? "fill-amber text-amber" : ""} />
                 <span>My Teams ({favorites.length})</span>
               </button>
             )}
           </div>
 
-          {/* Conference / Division two-step visual picker */}
-          <div className="conf-div-picker">
-            {/* Step 1: Conference */}
-            <div className="cdp-step">
-              <div className="cdp-options">
-                {CONFERENCES.map((conf) => (
-                  <button
-                    key={conf}
-                    className={`cdp-card ${selectedConference === conf ? "active" : ""}`}
-                    onClick={() => handleConferenceClick(conf)}
-                  >
-                    <span className="cdp-card-name">{conf}</span>
-                    <span className="cdp-card-sub">
-                      {CONF_DIVISIONS[conf].join(" · ")}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
+          <div className="sc-filter-group">
+            {CONFERENCES.map((conf) => (
+              <button
+                key={conf}
+                type="button"
+                className={`sc-chip${selectedConference === conf ? " active" : ""}`}
+                onClick={() => handleConferenceClick(conf)}
+              >
+                {conf}
+              </button>
+            ))}
 
-            {/* Step 2: Division — only revealed after a conference is selected */}
-            {selectedConference !== "ALL" && (
-              <div className="cdp-step cdp-step--division">
-                <div className="cdp-options">
-                  {CONF_DIVISIONS[selectedConference].map((div) => (
-                    <button
-                      key={div}
-                      className={`cdp-card cdp-card--div ${selectedDivision === div ? "active" : ""}`}
-                      onClick={() => handleDivisionClick(div)}
-                    >
-                      <span className="cdp-card-name">{div}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {selectedConference !== "ALL" &&
+              CONF_DIVISIONS[selectedConference].map((div) => (
+                <button
+                  key={div}
+                  type="button"
+                  className={`sc-chip sub${selectedDivision === div ? " active" : ""}`}
+                  onClick={() => handleDivisionClick(div)}
+                >
+                  {div}
+                </button>
+              ))}
+
+            {hasActiveFilters && (
+              <button type="button" className="sc-reset-btn" onClick={resetFilters}>
+                <X size={13} />
+                Reset
+              </button>
             )}
           </div>
-
-          {hasActiveFilters && (
-            <div className="filter-reset-row">
-              <button className="filter-reset-btn" onClick={resetFilters}>
-                <X size={14} />
-                <span>Reset Filters</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {(loading || searchingNext) && (
-        <div className="p-8 text-secondary">
-          {searchingNext ? "Finding next available games..." : "Loading schedule..."}
         </div>
       )}
-      {error && <div className="alert-error mt-8">{error}</div>}
+
+      {/* Sticky 7-Day Date Strip */}
+      {!loading && scheduleWeek.length > 0 && (
+        <div className="sc-day-strip" role="tablist" aria-label="Days of the week">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={focusedDate === "ALL"}
+            className={`sc-day-pill all${focusedDate === "ALL" ? " active" : ""}`}
+            onClick={() => setFocusedDate("ALL")}
+          >
+            <span className="sc-day-abbrev">ALL</span>
+            <span className="sc-day-num">7d</span>
+            <span className="sc-day-count">{totalFilteredGamesInWeek}</span>
+          </button>
+
+          {daysWithFilteredGames.map((day) => {
+            const isToday = day.date === nhlToday;
+            const isSelected = focusedDate === day.date;
+            const dayNum = day.date.split("-")[2]?.replace(/^0/, "") || "";
+            const isEmpty = day.filteredGames.length === 0;
+            return (
+              <button
+                key={day.date}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                className={`sc-day-pill${isSelected ? " active" : ""}${isToday ? " is-today" : ""}${isEmpty ? " is-empty" : ""}`}
+                onClick={() => setFocusedDate((prev) => (prev === day.date ? "ALL" : day.date))}
+              >
+                <span className="sc-day-abbrev">
+                  {day.dayAbbrev || formatLocalDateString(day.date, { weekday: "short" }).slice(0, 3)}
+                </span>
+                <span className="sc-day-num">{dayNum}</span>
+                <span className="sc-day-count">
+                  {day.liveCount > 0 && <span className="sc-live-dot" title={`${day.liveCount} live`} />}
+                  {day.filteredGames.length}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {(loading || searchingNext) && (
+        <div className="sc-loading">
+          {searchingNext ? "Finding next available games…" : "Loading schedule…"}
+        </div>
+      )}
+      {error && <div className="alert-error mt-4">{error}</div>}
 
       {!loading && !searchingNext && !error && (
-        <div className="schedule-week">
+        <div className="sc-days-list">
           {totalFilteredGamesInWeek === 0 ? (
             <div className="no-games">
-              <Filter size={32} className="text-secondary mb-2" />
-              <p>No games found matching your active filter criteria for this week.</p>
+              <Filter size={30} className="text-secondary mb-2" />
+              <p>No games found matching your active filters for this week.</p>
               <div style={{ display: "flex", gap: "0.5rem", marginTop: "1rem", flexWrap: "wrap", justifyContent: "center" }}>
-                <button
-                  className="btn-primary"
-                  onClick={handleJumpToNextMatching}
-                  disabled={searchingNext}
-                >
-                  {searchingNext ? "Finding next game…" : "Jump to Next Available Game"}
+                <button className="btn-primary" onClick={handleJumpToNextMatching} disabled={searchingNext}>
+                  Jump to Next Available Game
                 </button>
                 {hasActiveFilters && (
                   <button className="btn-secondary" onClick={resetFilters}>
@@ -583,45 +587,62 @@ export default function Schedule() {
                 )}
               </div>
             </div>
+          ) : visibleDays.every((d) => d.filteredGames.length === 0) ? (
+            <div className="no-games">
+              <p>No games scheduled on {formatLocalDateString(focusedDate)}.</p>
+              <button className="btn-secondary" style={{ marginTop: "0.75rem" }} onClick={() => setFocusedDate("ALL")}>
+                Show All 7 Days
+              </button>
+            </div>
           ) : (
-            daysWithFilteredGames
-              .filter((day) => day.filteredGames.length > 0)
-              .map((day) => {
-                const isDayCollapsed = collapsedDays.has(day.date);
-                return (
-                  <div key={day.date} className={`schedule-day-section ${isDayCollapsed ? "is-collapsed" : ""}`}>
-                    <button
-                      type="button"
-                      className="day-header day-header-toggle"
-                      onClick={() => toggleDayCollapsed(day.date)}
-                      aria-expanded={!isDayCollapsed}
-                    >
-                      <span className="day-header-left">
-                        <ChevronDown size={18} className={`day-chevron ${isDayCollapsed ? "collapsed" : ""}`} />
-                        <span>{formatLocalDateString(day.date)}</span>
-                      </span>
-                      <span className="game-count">
+            visibleDays.map((day) => {
+              const isCollapsed = collapsedDays.has(day.date) && focusedDate === "ALL";
+              const isToday = day.date === nhlToday;
+              return (
+                <section key={day.date} className={`sc-day-card${isCollapsed ? " is-collapsed" : ""}`}>
+                  <button
+                    type="button"
+                    className="sc-day-header"
+                    onClick={() => {
+                      if (focusedDate === "ALL") toggleDayCollapsed(day.date);
+                    }}
+                    aria-expanded={!isCollapsed}
+                  >
+                    <span className="sc-day-header-left">
+                      {focusedDate === "ALL" && <ChevronDown size={17} className="sc-day-chev" />}
+                      <span className="sc-day-title">{formatLocalDateString(day.date)}</span>
+                      {isToday && <span className="sc-today-tag">NHL Today</span>}
+                    </span>
+                    <span className="sc-day-header-right">
+                      {day.liveCount > 0 && (
+                        <span className="sc-live-badge">
+                          <span className="sc-live-dot" /> {day.liveCount} LIVE
+                        </span>
+                      )}
+                      <span className="sc-game-count">
                         {day.filteredGames.length} game{day.filteredGames.length !== 1 ? "s" : ""}
                       </span>
-                    </button>
+                    </span>
+                  </button>
 
-                    {!isDayCollapsed && (
-                      <div className="game-cards-container">
-                        {day.filteredGames.map((game) => (
-                          <GameCard
-                            key={game.id}
-                            game={game}
-                            selected={false}
-                            onSelect={() =>
-                              navigate("/", { state: { selectedGame: game, selectedDate: day.date } })
-                            }
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+                  {!isCollapsed && (
+                    <div className="sc-slate-list">
+                      {day.filteredGames.map((game) => (
+                        <ScheduleGameRow
+                          key={game.id}
+                          game={game}
+                          awayRecord={teamRecords[game.awayTeam.abbrev]}
+                          homeRecord={teamRecords[game.homeTeam.abbrev]}
+                          onSelect={() =>
+                            navigate("/", { state: { selectedGame: game, selectedDate: day.date } })
+                          }
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })
           )}
         </div>
       )}

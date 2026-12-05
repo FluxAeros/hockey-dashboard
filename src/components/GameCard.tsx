@@ -1,6 +1,15 @@
-import { Pin } from "lucide-react";
+import { Flame, Pin, Tv } from "lucide-react";
 import type { NHLGame } from "../types";
-import { STATE_COLORS, STATE_LABELS, TEAM_COLORS, getReadableTeamColor, getPeriodClockInfo } from "../utils/helpers";
+import {
+  STATE_COLORS,
+  STATE_LABELS,
+  TEAM_COLORS,
+  getReadableTeamColor,
+  getPeriodClockInfo,
+  formatLocalGameTime,
+  formatBroadcastNetworks,
+} from "../utils/helpers";
+import { getRivalry } from "../utils/rivalries";
 
 interface GameCardProps {
   game: NHLGame;
@@ -79,11 +88,13 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
     }
 
     if (game.startTimeUTC) {
-      const startTime = new Date(game.startTimeUTC).toLocaleTimeString([], {
-        hour: "numeric",
-        minute: "2-digit",
-      });
-      return <span className="game-card-corner-time upcoming">{startTime}</span>;
+      const startTime = formatLocalGameTime(game.startTimeUTC);
+      const fullLocal = formatLocalGameTime(game.startTimeUTC, true);
+      return (
+        <span className="game-card-corner-time upcoming" title={`Local start time: ${fullLocal}`}>
+          {startTime}
+        </span>
+      );
     }
 
     return null;
@@ -91,6 +102,8 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
 
   const awayAbbr = game.awayTeam.abbrev;
   const homeAbbr = game.homeTeam.abbrev;
+  const rivalry = getRivalry(awayAbbr, homeAbbr);
+  const broadcasts = !isFinal ? formatBroadcastNetworks(game.tvBroadcasts, 3) : [];
   const awayScore = game.awayTeam.score;
   const homeScore = game.homeTeam.score;
   const hasScore = !isUpcoming && awayScore != null && homeScore != null;
@@ -116,13 +129,22 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
       }}
       className={`game-card ${selected ? "selected" : ""} ${pinned ? "is-pinned" : ""} ${isLive ? "is-live" : isFinal ? "is-final" : "is-upcoming"}`}
     >
-      {/* Top Row: Status Dot on Left, Scheduled Time / Time Remaining + Pin in Upper Right */}
+      {/* Top Row: Status Dot + Optional Rivalry Pill on Left, Time + Pin on Right */}
       <div className="game-card-header">
         <div className="game-card-status" title={label} aria-label={label}>
           <span
             className={`status-dot ${isLive ? "pulse" : ""}`}
             style={{ background: color }}
           />
+          {rivalry && (
+            <span
+              className="rivalry-pill"
+              title={`${rivalry.name} — ${rivalry.blurb}`}
+              aria-label={`Rivalry: ${rivalry.name}`}
+            >
+              <Flame size={12} />
+            </span>
+          )}
         </div>
         <div className="game-card-header-right">
           {renderCornerTime()}
@@ -231,6 +253,12 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
               style={{ width: homeLead ? "100%" : "0%", backgroundColor: homeColor }}
             />
           </div>
+        </div>
+      )}
+      {broadcasts.length > 0 && (
+        <div className="game-card-broadcasts" title={`Broadcast: ${broadcasts.join(", ")}`}>
+          <Tv size={11} />
+          <span>{broadcasts.join(" · ")}</span>
         </div>
       )}
     </div>

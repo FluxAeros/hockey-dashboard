@@ -1,9 +1,65 @@
+/**
+ * Returns the current NHL game day (YYYY-MM-DD) using America/New_York with a 5:00 AM ET rollover.
+ * This keeps late West Coast games and international viewers aligned with the official NHL schedule day,
+ * while individual puck-drop times are always displayed in the viewer's local timezone.
+ */
 export function todayDateString(): string {
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
+  const shifted = new Date(Date.now() - 5 * 60 * 60 * 1000);
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(shifted);
+    const yyyy = parts.find((p) => p.type === "year")?.value;
+    const mm = parts.find((p) => p.type === "month")?.value;
+    const dd = parts.find((p) => p.type === "day")?.value;
+    if (yyyy && mm && dd) {
+      return `${yyyy}-${mm}-${dd}`;
+    }
+  } catch {
+    // Fallback to local clock if Intl timeZone is unavailable
+  }
+  const yyyy = shifted.getFullYear();
+  const mm = String(shifted.getMonth() + 1).padStart(2, "0");
+  const dd = String(shifted.getDate()).padStart(2, "0");
   return `${yyyy}-${mm}-${dd}`;
+}
+
+/** Format a UTC ISO game start time in the viewer's local timezone. */
+export function formatLocalGameTime(startTimeUTC?: string, includeTimeZone = false): string {
+  if (!startTimeUTC) return "";
+  const date = new Date(startTimeUTC);
+  if (isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(includeTimeZone ? { timeZoneName: "short" } : {}),
+  });
+}
+
+/** Extract up to `max` unique TV/streaming network names, prioritizing national broadcasts. */
+export function formatBroadcastNetworks(
+  broadcasts?: Array<{ market?: string; network?: string }>,
+  max = 3
+): string[] {
+  if (!broadcasts || broadcasts.length === 0) return [];
+  const sorted = [...broadcasts].sort((a, b) => {
+    const aNat = a.market === "N" ? 0 : 1;
+    const bNat = b.market === "N" ? 0 : 1;
+    return aNat - bNat;
+  });
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const b of sorted) {
+    const net = (b.network || "").trim();
+    if (!net || seen.has(net)) continue;
+    seen.add(net);
+    out.push(net);
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 /** Shift a YYYY-MM-DD string by `days` (positive = forward, negative = back). */

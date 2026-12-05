@@ -1,12 +1,17 @@
 import { useState, useRef, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { RosterCard, type RosterPlayer } from "../components/RosterCard";
-import { TEAM_COLORS } from "../utils/helpers";
+import { NewsFeedCard } from "../components/NewsFeedCard";
+import { PlayerProfileModal } from "../components/PlayerProfileModal";
+import type { TeamRankingEntry, TeamCoachInfo, InjuryItem, NewsArticleItem } from "../types";
+import { TEAM_COLORS, TEAM_SECONDARY_COLORS, getReadableTeamColor } from "../utils/helpers";
 import { NHL_TEAMS, TEAM_CONFERENCE, STANLEY_CUPS, getTeamCityAndMascot } from "../utils/teamsData";
 import { TEAM_DESCRIPTIONS } from "../utils/teamDescriptions";
-import { ArrowLeft, X, Trophy, Star } from "lucide-react";
+import { getCupStory } from "../utils/stanleyCupStories";
+import { ArrowLeft, Trophy, Star, ClipboardList, HeartPulse, Sparkles } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "../context/AuthContext";
+import "./TeamsRedesign.css";
 
 import { API_BASE } from "../utils/api";
 
@@ -58,13 +63,59 @@ export default function Teams() {
   const [playerDetails, setPlayerDetails] = useState<any>(null);
   const [playerLoading, setPlayerLoading] = useState<boolean>(false);
 
+  const [teamRankings, setTeamRankings] = useState<Record<string, TeamRankingEntry>>({});
+  const [coachInfo, setCoachInfo] = useState<TeamCoachInfo | null>(null);
+  const [teamInjuries, setTeamInjuries] = useState<InjuryItem[]>([]);
+  const [teamNews, setTeamNews] = useState<NewsArticleItem[]>([]);
+  const [selectedCupYear, setSelectedCupYear] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_BASE}/team-rankings`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.rankings) setTeamRankings(d.rankings);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const handleSelectTeam = async (abbr: string) => {
     window.scrollTo({ top: 0, behavior: 'instant' });
     setSelectedTeam(abbr);
     setLoading(true);
     setError(null);
     setRoster(null);
+    setCoachInfo(null);
+    setTeamInjuries([]);
+    setTeamNews([]);
+    setSelectedCupYear(null);
     setRosterTab("forwards");
+
+    // Fetch head coach, injury report & latest team news in background
+    fetch(`${API_BASE}/team/${abbr}/coach`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: TeamCoachInfo | null) => {
+        if (d && d.teamAbbr === abbr) setCoachInfo(d);
+      })
+      .catch(() => {});
+
+    fetch(`${API_BASE}/injuries?team=${abbr}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.injuries)) setTeamInjuries(d.injuries);
+      })
+      .catch(() => {});
+
+    fetch(`${API_BASE}/news?team=${abbr}&limit=5`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.articles)) setTeamNews(d.articles);
+      })
+      .catch(() => {});
+
     try {
       const res = await fetch(`${API_BASE}/roster/${abbr}`);
       if (res.status === 429) throw new Error("Too many requests to NHL API. Please wait a moment.");
@@ -139,7 +190,16 @@ export default function Teams() {
   };
 
   const activeTeamInfo = selectedTeam ? NHL_TEAMS.find(t => t.teamAbbrev === selectedTeam) : null;
-  const activeColor = selectedTeam ? (TEAM_COLORS[selectedTeam] || 'var(--bg-secondary)') : 'transparent';
+  const activeColor = selectedTeam ? (TEAM_COLORS[selectedTeam] || 'var(--accent-primary)') : 'transparent';
+  const activeSecondary = selectedTeam ? (TEAM_SECONDARY_COLORS[selectedTeam] || activeColor) : 'transparent';
+  const activeTextColor = selectedTeam ? getReadableTeamColor(selectedTeam) : 'var(--text-primary)';
+
+  const findPlayerInjury = (p: RosterPlayer): InjuryItem | null => {
+    const full = `${p.firstName.default} ${p.lastName.default}`.toLowerCase().trim();
+    return (
+      teamInjuries.find((inj) => inj.playerName.toLowerCase().trim() === full) ?? null
+    );
+  };
 
   const filteredTeams = conferenceFilter === "All"
     ? NHL_TEAMS
@@ -280,44 +340,113 @@ export default function Teams() {
             </motion.button>
             
             <motion.div 
-              className="team-hero-card"
+              className="team-hero-card themed-team-page"
               initial={{ opacity: 0, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
               transition={{ type: "spring", stiffness: 220, damping: 30 }}
-              style={{ 
-                background: `linear-gradient(135deg, ${activeColor}20 0%, var(--bg-secondary) 100%)`,
-                borderColor: activeColor 
-              }}
+              style={
+                {
+                  "--team": activeColor,
+                  "--team-sec": activeSecondary,
+                  "--team-text": activeTextColor,
+                } as React.CSSProperties
+              }
             >
-              <motion.div layoutId={`team-content-${selectedTeam}`} className="team-hero-header">
-                <motion.img layoutId={`team-logo-${selectedTeam}`} src={activeTeamInfo?.teamLogo} alt={activeTeamInfo?.teamName} className="team-hero-logo" />
-                <motion.div layoutId={`team-text-${selectedTeam}`} className="team-hero-title">
-                  <h1 className="team-hero-city">{getTeamCityAndMascot(selectedTeam, activeTeamInfo?.teamName).city}</h1>
-                  <h1 className="team-hero-mascot" style={{ color: activeColor }}>
-                    {getTeamCityAndMascot(selectedTeam, activeTeamInfo?.teamName).mascot}
-                  </h1>
-                  {selectedTeam && (STANLEY_CUPS[selectedTeam]?.length ?? 0) > 0 && (
-                    <div className="team-hero-cups">
-                      <div className="team-hero-cups-badge">
-                        <Trophy size={16} className="cup-icon" />
-                        <span>{STANLEY_CUPS[selectedTeam].length} Stanley Cup{STANLEY_CUPS[selectedTeam].length > 1 ? 's' : ''}</span>
+              {/* Branded Arena-Ice Top Banner */}
+              <div className="team-branded-banner">
+                {activeTeamInfo?.teamLogo && (
+                  <img
+                    src={activeTeamInfo.teamLogo}
+                    alt=""
+                    className="team-hero-watermark"
+                    aria-hidden="true"
+                  />
+                )}
+                <motion.div layoutId={`team-content-${selectedTeam}`} className="team-hero-header">
+                  <motion.img layoutId={`team-logo-${selectedTeam}`} src={activeTeamInfo?.teamLogo} alt={activeTeamInfo?.teamName} className="team-hero-logo" />
+                  <motion.div layoutId={`team-text-${selectedTeam}`} className="team-hero-title">
+                    <h1 className="team-hero-city">{getTeamCityAndMascot(selectedTeam, activeTeamInfo?.teamName).city}</h1>
+                    <h1 className="team-hero-mascot" style={{ color: activeTextColor }}>
+                      {getTeamCityAndMascot(selectedTeam, activeTeamInfo?.teamName).mascot}
+                    </h1>
+                    <span className="team-hero-accent-bar" aria-hidden="true" />
+                    {selectedTeam && (STANLEY_CUPS[selectedTeam]?.length ?? 0) > 0 && (
+                      <div className="cup-banners-section">
+                        <div className="cup-banners-header">
+                          <Trophy size={14} className="cup-icon" />
+                          <span>
+                            {STANLEY_CUPS[selectedTeam].length} Stanley Cup
+                            {STANLEY_CUPS[selectedTeam].length > 1 ? "s" : ""} · Select a year for the story
+                          </span>
+                        </div>
+                        <div className="cup-banners-row">
+                          {STANLEY_CUPS[selectedTeam].map((yr) => {
+                            const isActive = selectedCupYear === yr;
+                            return (
+                              <motion.button
+                                key={yr}
+                                type="button"
+                                className={`cup-year-banner${isActive ? " active" : ""}`}
+                                onClick={() => setSelectedCupYear((prev) => (prev === yr ? null : yr))}
+                                whileHover={{ y: -2 }}
+                                whileTap={{ scale: 0.95 }}
+                              >
+                                {yr}
+                              </motion.button>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <span className="team-hero-cups-years">
-                        {STANLEY_CUPS[selectedTeam].join(', ')}
-                      </span>
-                    </div>
+                    )}
+                  </motion.div>
+                  {selectedTeam && (
+                    <button
+                      className={`team-hero-star-btn ${isFavorite(selectedTeam) ? 'active' : ''}`}
+                      onClick={() => toggleFavorite(selectedTeam)}
+                      title={isFavorite(selectedTeam) ? "Unfollow team" : "Follow team"}
+                    >
+                      <Star size={18} className={isFavorite(selectedTeam) ? "fill-amber text-amber" : ""} />
+                    </button>
                   )}
                 </motion.div>
-                {selectedTeam && (
-                  <button
-                    className={`team-hero-star-btn ${isFavorite(selectedTeam) ? 'active' : ''}`}
-                    onClick={() => toggleFavorite(selectedTeam)}
-                    title={isFavorite(selectedTeam) ? "Unfollow team" : "Follow team"}
-                  >
-                    <Star size={18} className={isFavorite(selectedTeam) ? "fill-amber text-amber" : ""} />
-                  </button>
-                )}
-              </motion.div>
+
+                {/* Animated Stanley Cup Story Drawer */}
+                <AnimatePresence mode="wait">
+                  {selectedTeam && selectedCupYear != null && (() => {
+                    const story = getCupStory(selectedTeam, selectedCupYear, activeTeamInfo?.teamName || selectedTeam);
+                    return (
+                      <motion.div
+                        key={`${selectedTeam}-${selectedCupYear}`}
+                        className="cup-story-card"
+                        initial={{ opacity: 0, y: -8, scale: 0.98 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                        transition={{ type: "spring", stiffness: 320, damping: 26 }}
+                      >
+                        <div className="cup-story-top">
+                          <div className="cup-story-title-group">
+                            <span className="cup-story-year-pill">
+                              <Sparkles size={12} /> {story.year} STANLEY CUP
+                            </span>
+                            <h3 className="cup-story-headline">{story.headline}</h3>
+                          </div>
+                          <div className="cup-story-chips">
+                            <span className="cup-story-chip">
+                              vs. {story.opponent} ({story.series})
+                            </span>
+                            {story.mvp && (
+                              <span className="cup-story-chip mvp">
+                                Conn Smythe: {story.mvp}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="cup-story-body">{story.story}</p>
+                      </motion.div>
+                    );
+                  })()}
+                </AnimatePresence>
+              </div>
               
               <motion.div 
                 className="team-hero-content"
@@ -325,6 +454,117 @@ export default function Teams() {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ type: "spring", stiffness: 220, damping: 24, delay: 0.22 }}
               >
+                {/* Head Coach & Special Teams Rankings Strip */}
+                {selectedTeam && (coachInfo || teamRankings[selectedTeam]) && (() => {
+                  const rk = teamRankings[selectedTeam];
+                  const rec = coachInfo?.seasonRecord;
+                  const rankBadge = (rank?: number) => {
+                    if (!rank) return null;
+                    const tier = rank <= 8 ? "top" : rank >= 25 ? "bot" : "mid";
+                    return <span className={`team-rank-badge ${tier}`}>#{rank}</span>;
+                  };
+                  return (
+                    <div className="team-overview-strip">
+                      {coachInfo && (
+                        <div className="team-coach-card">
+                          <div className="team-coach-kicker">
+                            <ClipboardList size={13} /> Behind the Bench
+                          </div>
+                          <div className="team-coach-name">
+                            {coachInfo.headCoach || "Head Coach"}
+                          </div>
+                          {rec && rec.gamesPlayed > 0 && (
+                            <div className="team-coach-splits">
+                              <span>
+                                <strong>{rec.wins}-{rec.losses}-{rec.otLosses}</strong> ({(rec.pointPctg || 0).toFixed(3).replace(/^0/, "")})
+                              </span>
+                              <span>Home {rec.homeRecord}</span>
+                              <span>Road {rec.roadRecord}</span>
+                              <span>L10 {rec.l10Record}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {rk && (
+                        <div className="team-ranks-grid">
+                          <div className="team-rank-tile">
+                            <span className="team-rank-label">PP%</span>
+                            <span className="team-rank-val">{rk.ppPct.toFixed(1)}%</span>
+                            {rankBadge(rk.ppRank)}
+                          </div>
+                          <div className="team-rank-tile">
+                            <span className="team-rank-label">PK%</span>
+                            <span className="team-rank-val">{rk.pkPct.toFixed(1)}%</span>
+                            {rankBadge(rk.pkRank)}
+                          </div>
+                          <div className="team-rank-tile">
+                            <span className="team-rank-label">GF / GP</span>
+                            <span className="team-rank-val">{rk.gfPerGame.toFixed(2)}</span>
+                            {rankBadge(rk.gfRank)}
+                          </div>
+                          <div className="team-rank-tile">
+                            <span className="team-rank-label">GA / GP</span>
+                            <span className="team-rank-val">{rk.gaPerGame.toFixed(2)}</span>
+                            {rankBadge(rk.gaRank)}
+                          </div>
+                          <div className="team-rank-tile">
+                            <span className="team-rank-label">FO%</span>
+                            <span className="team-rank-val">{rk.foPct.toFixed(1)}%</span>
+                            {rankBadge(rk.foRank)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Injury Report & Latest Team News */}
+                {selectedTeam && (
+                  <div className="team-intel-grid">
+                    <section className="team-injury-card">
+                      <div className="team-injury-header">
+                        <HeartPulse size={15} />
+                        <span>Injury Report ({teamInjuries.length})</span>
+                      </div>
+                      {teamInjuries.length === 0 ? (
+                        <div className="news-empty">No reported injuries for {selectedTeam}.</div>
+                      ) : (
+                        <div className="team-injury-list">
+                          {teamInjuries.map((inj) => {
+                            const stLow = (inj.status || "").toLowerCase();
+                            const badgeCls = stLow.includes("day")
+                              ? "dtd"
+                              : stLow.includes("ir") || stLow.includes("reserve")
+                                ? "ir"
+                                : "out";
+                            return (
+                              <div key={inj.sourceKey} className="team-injury-row">
+                                <div className="team-injury-main">
+                                  <span className="team-injury-name">
+                                    {inj.playerName}
+                                    {inj.position ? <small> · {inj.position}</small> : null}
+                                  </span>
+                                  {inj.shortComment && (
+                                    <span className="team-injury-note">{inj.shortComment}</span>
+                                  )}
+                                </div>
+                                <span className={`gi-inj-badge ${badgeCls}`}>{inj.status}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    <NewsFeedCard
+                      articles={teamNews}
+                      title={`Latest ${activeTeamInfo?.teamName || selectedTeam} News`}
+                      emptyMessage={`No recent ${selectedTeam} headlines found.`}
+                    />
+                  </div>
+                )}
+
                 {/* Peek & Expand Team Description */}
                 {selectedTeam && TEAM_DESCRIPTIONS[selectedTeam] && (
                   <div className="team-description-peek-container" style={{ marginBottom: "2rem" }} tabIndex={0}>
@@ -367,7 +607,13 @@ export default function Teams() {
                         rosterTab === 'defensemen' ? roster.defensemen :
                         roster.goalies
                       ).map((p, i) => (
-                        <RosterCard key={p.id} player={p} onClick={handleSelectPlayer} index={i} />
+                        <RosterCard
+                          key={p.id}
+                          player={p}
+                          onClick={handleSelectPlayer}
+                          index={i}
+                          injuryStatus={findPlayerInjury(p)?.status ?? null}
+                        />
                       ))}
                     </div>
                   </div>
@@ -378,267 +624,15 @@ export default function Teams() {
         )}
       </AnimatePresence>
 
-      <AnimatePresence>
-        {selectedPlayer && (
-          <motion.div
-            className="player-modal-backdrop"
-            onClick={closePlayerModal}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-          >
-            <motion.div 
-              className="player-modal"
-              onClick={e => e.stopPropagation()}
-              initial={{ opacity: 0, y: 40, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.98 }}
-              transition={{ type: "spring", stiffness: 360, damping: 32 }}
-            >
-              <button className="modal-close" onClick={closePlayerModal}><X size={24} /></button>
-              
-              <div className="player-modal-header">
-                <img 
-                  src={selectedPlayer.headshot} 
-                  alt={`${selectedPlayer.firstName.default} ${selectedPlayer.lastName.default}`}
-                  className="player-modal-avatar"
-                />
-                <div className="player-modal-title">
-                  <h2>{selectedPlayer.firstName.default} <span>{selectedPlayer.lastName.default}</span></h2>
-                  <div className="player-modal-meta">
-                    <span className="player-modal-num">#{selectedPlayer.sweaterNumber}</span>
-                    <span className="player-modal-pos">{selectedPlayer.positionCode}</span>
-                  </div>
-                </div>
-              </div>
-
-              <motion.div 
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ type: "spring", stiffness: 280, damping: 26, delay: 0.1 }}
-                className="player-modal-body"
-              >
-                {playerLoading ? (
-                  <div className="text-secondary p-4">Loading player details...</div>
-                ) : playerDetails ? (
-                  <div className="player-stats-grid">
-                    <div className="player-bio-grid">
-                      <div className="stat-box">
-                        <label>Height</label>
-                        <div className="val">{playerDetails.heightInInches ? `${Math.floor(playerDetails.heightInInches / 12)}'${playerDetails.heightInInches % 12}"` : '--'}</div>
-                      </div>
-                      <div className="stat-box">
-                        <label>Weight</label>
-                        <div className="val">{playerDetails.weightInPounds ? `${playerDetails.weightInPounds} lbs` : '--'}</div>
-                      </div>
-                      <div className="stat-box">
-                        <label>Birthplace</label>
-                        <div className="val">{playerDetails.birthCity?.default || '--'}{playerDetails.birthStateProvince ? `, ${playerDetails.birthStateProvince.default}` : ''}</div>
-                      </div>
-                      <div className="stat-box">
-                        <label>Shoots</label>
-                        <div className="val">{playerDetails.shootsCatches === 'L' ? 'Left' : playerDetails.shootsCatches === 'R' ? 'Right' : playerDetails.shootsCatches || '--'}</div>
-                      </div>
-                      {playerDetails.draftDetails && (
-                        <div className="stat-box">
-                          <label>Draft</label>
-                          <div className="val">
-                            {playerDetails.draftDetails.year} R{playerDetails.draftDetails.round} (#{playerDetails.draftDetails.overallPick}) {playerDetails.draftDetails.teamAbbrev}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                    
-                    {/* Current Season Featured Stats */}
-                    {playerDetails.seasonTotals && playerDetails.seasonTotals[0] && (
-                      <div className="season-stats-container">
-                        <h3>Current Season ({playerDetails.seasonTotals[0].season?.toString().slice(0, 4) || '2024'}-{(playerDetails.seasonTotals[0].season?.toString().slice(4) || '25')})</h3>
-                        <div className="season-stats-row">
-                          <div className="stat-item">
-                            <span className="stat-lbl">GP</span>
-                            <span className="stat-val">{playerDetails.seasonTotals[0].gamesPlayed}</span>
-                          </div>
-                          {selectedPlayer.positionCode !== 'G' ? (
-                            <>
-                              <div className="stat-item">
-                                <span className="stat-lbl">G</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].goals ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">A</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].assists ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">PTS</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].points ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">+/-</span>
-                                <span className="stat-val" style={{ color: (playerDetails.seasonTotals[0].plusMinus ?? 0) > 0 ? 'var(--success)' : (playerDetails.seasonTotals[0].plusMinus ?? 0) < 0 ? 'var(--error)' : 'inherit' }}>
-                                  {(playerDetails.seasonTotals[0].plusMinus ?? 0) > 0 ? `+${playerDetails.seasonTotals[0].plusMinus}` : playerDetails.seasonTotals[0].plusMinus ?? 0}
-                                </span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">SOG</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].shots ?? '--'}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">SH%</span>
-                                <span className="stat-val">
-                                  {playerDetails.seasonTotals[0].shootingPctg ? `${(playerDetails.seasonTotals[0].shootingPctg * 100).toFixed(1)}%` : '--'}
-                                </span>
-                              </div>
-                            </>
-                          ) : (
-                            <>
-                              <div className="stat-item">
-                                <span className="stat-lbl">W</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].wins ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">L</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].losses ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">SV%</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].savePctg ? (playerDetails.seasonTotals[0].savePctg).toFixed(3) : '--'}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">GAA</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].goalsAgainstAvg ? (playerDetails.seasonTotals[0].goalsAgainstAvg).toFixed(2) : '--'}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">SO</span>
-                                <span className="stat-val">{playerDetails.seasonTotals[0].shutouts ?? 0}</span>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Career Totals */}
-                    {playerDetails.careerTotals?.regularSeason && (
-                      <div className="career-stats-container">
-                        <h3>NHL Career Totals</h3>
-                        <div className="season-stats-row">
-                          <div className="stat-item">
-                            <span className="stat-lbl">GP</span>
-                            <span className="stat-val">{playerDetails.careerTotals.regularSeason.gamesPlayed}</span>
-                          </div>
-                          {selectedPlayer.positionCode !== 'G' ? (
-                            <>
-                              <div className="stat-item">
-                                <span className="stat-lbl">G</span>
-                                <span className="stat-val">{playerDetails.careerTotals.regularSeason.goals ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">A</span>
-                                <span className="stat-val">{playerDetails.careerTotals.regularSeason.assists ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">PTS</span>
-                                <span className="stat-val">{playerDetails.careerTotals.regularSeason.points ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">+/-</span>
-                                <span className="stat-val" style={{ color: (playerDetails.careerTotals.regularSeason.plusMinus ?? 0) > 0 ? 'var(--success)' : (playerDetails.careerTotals.regularSeason.plusMinus ?? 0) < 0 ? 'var(--error)' : 'inherit' }}>
-                                  {(playerDetails.careerTotals.regularSeason.plusMinus ?? 0) > 0 ? `+${playerDetails.careerTotals.regularSeason.plusMinus}` : playerDetails.careerTotals.regularSeason.plusMinus ?? 0}
-                                </span>
-                              </div>
-                            </>
-                          ) : (
-                            <>
-                              <div className="stat-item">
-                                <span className="stat-lbl">W</span>
-                                <span className="stat-val">{playerDetails.careerTotals.regularSeason.wins ?? 0}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">SV%</span>
-                                <span className="stat-val">{playerDetails.careerTotals.regularSeason.savePctg ? (playerDetails.careerTotals.regularSeason.savePctg).toFixed(3) : '--'}</span>
-                              </div>
-                              <div className="stat-item">
-                                <span className="stat-lbl">GAA</span>
-                                <span className="stat-val">{playerDetails.careerTotals.regularSeason.goalsAgainstAvg ? (playerDetails.careerTotals.regularSeason.goalsAgainstAvg).toFixed(2) : '--'}</span>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Last 5 Games Log */}
-                    {playerDetails.last5Games && playerDetails.last5Games.length > 0 && (
-                      <div className="last-5-container">
-                        <h3>Last 5 Games</h3>
-                        <div className="last-5-table-wrapper">
-                          <table className="last-5-table">
-                            <thead>
-                              <tr>
-                                <th>Date</th>
-                                <th>OPP</th>
-                                {selectedPlayer.positionCode !== 'G' ? (
-                                  <>
-                                    <th>G</th>
-                                    <th>A</th>
-                                    <th>PTS</th>
-                                    <th>+/-</th>
-                                    <th>SOG</th>
-                                    <th>TOI</th>
-                                  </>
-                                ) : (
-                                  <>
-                                    <th>DEC</th>
-                                    <th>GA</th>
-                                    <th>SA</th>
-                                    <th>SV%</th>
-                                    <th>TOI</th>
-                                  </>
-                                )}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {playerDetails.last5Games.map((g: any, idx: number) => (
-                                <tr key={g.gameId || idx}>
-                                  <td>{g.gameDate?.slice(5) || '--'}</td>
-                                  <td className="font-semibold">{g.opponentAbbrev || '--'}</td>
-                                  {selectedPlayer.positionCode !== 'G' ? (
-                                    <>
-                                      <td>{g.goals ?? 0}</td>
-                                      <td>{g.assists ?? 0}</td>
-                                      <td className="font-bold text-accent">{g.points ?? 0}</td>
-                                      <td style={{ color: (g.plusMinus ?? 0) > 0 ? 'var(--success)' : (g.plusMinus ?? 0) < 0 ? 'var(--error)' : 'inherit' }}>
-                                        {(g.plusMinus ?? 0) > 0 ? `+${g.plusMinus}` : g.plusMinus ?? 0}
-                                      </td>
-                                      <td>{g.shots ?? 0}</td>
-                                      <td className="text-secondary">{g.toi || '--'}</td>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <td>{g.decision || '--'}</td>
-                                      <td>{g.goalsAgainst ?? 0}</td>
-                                      <td>{g.shotsAgainst ?? 0}</td>
-                                      <td>{g.savePctg ? (g.savePctg).toFixed(3) : '--'}</td>
-                                      <td className="text-secondary">{g.toi || '--'}</td>
-                                    </>
-                                  )}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="text-error p-4">Could not load details.</div>
-                )}
-              </motion.div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <PlayerProfileModal
+        player={selectedPlayer}
+        details={playerDetails}
+        loading={playerLoading}
+        teamAbbr={selectedTeam || ""}
+        teamLogo={activeTeamInfo?.teamLogo}
+        injury={selectedPlayer ? findPlayerInjury(selectedPlayer) : null}
+        onClose={closePlayerModal}
+      />
     </div>
   );
 }

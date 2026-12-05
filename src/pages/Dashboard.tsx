@@ -1,12 +1,27 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
-import type { NHLGame, Shot, PlayEvent, MatchupsResponse, GameStats, TimeoutsInfo, PowerPlayInfo } from "../types";
+import type {
+  NHLGame,
+  Shot,
+  PlayEvent,
+  MatchupsResponse,
+  GameStats,
+  TimeoutsInfo,
+  PowerPlayInfo,
+  ShootoutInfo,
+  GameInsights,
+  TeamRankingEntry,
+  InjuryItem,
+  NewsArticleItem,
+  LifetimeMatchup,
+} from "../types";
 import { todayDateString, shiftDate, formatGameScheduleDateTime, isGameActiveLive, getPeriodClockInfo } from "../utils/helpers";
 import { GameCard } from "../components/GameCard";
 import { HockeyRink } from "../components/HockeyRink";
-import { MatchupBoard } from "../components/MatchupBoard";
 import { Scoreboard } from "../components/Scoreboard";
+import { GameInsightsPanel } from "../components/GameInsightsPanel";
+import { NewsFeedCard } from "../components/NewsFeedCard";
 import { PlayByPlayFeed } from "../components/PlayByPlayFeed";
 import { RedZoneGrid } from "../components/RedZoneGrid";
 import { FollowedTeamsWidget } from "../components/FollowedTeamsWidget";
@@ -112,8 +127,75 @@ export default function Dashboard() {
   const [winProbability, setWinProbability] = useState<{ homeProb: number, awayProb: number } | null>(null);
   const [timeouts, setTimeouts] = useState<TimeoutsInfo | null>(null);
   const [powerPlay, setPowerPlay] = useState<PowerPlayInfo | null>(null);
+  const [shootout, setShootout] = useState<ShootoutInfo | null>(null);
+  const [gameInsights, setGameInsights] = useState<GameInsights | null>(null);
+  const [teamRankings, setTeamRankings] = useState<Record<string, TeamRankingEntry>>({});
+  const [lifetimeMatchup, setLifetimeMatchup] = useState<LifetimeMatchup | null>(null);
+  const [gameInjuries, setGameInjuries] = useState<{ away: InjuryItem[]; home: InjuryItem[] }>({ away: [], home: [] });
+  const [newsArticles, setNewsArticles] = useState<NewsArticleItem[]>([]);
+  const [newsFilterFavs, setNewsFilterFavs] = useState<boolean>(false);
   const [testPenaltyPreview, setTestPenaltyPreview] = useState(false);
   const [officialScore, setOfficialScore] = useState<{ homeGoals: number, awayGoals: number, homeShots: number, awayShots: number } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_BASE}/team-rankings`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.rankings) setTeamRankings(d.rankings);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load league or followed-team news for the slate view
+  useEffect(() => {
+    let cancelled = false;
+    const qs = newsFilterFavs && favorites.length > 0 ? `?teams=${favorites.join(",")}&limit=6` : "?limit=6";
+    fetch(`${API_BASE}/news${qs}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && Array.isArray(d?.articles)) setNewsArticles(d.articles);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [newsFilterFavs, favorites]);
+
+  // Load 10-season H2H & injury reports whenever a game matchup is active
+  useEffect(() => {
+    if (!selectedGame || !awayTeamAbbr || !homeTeamAbbr || awayTeamAbbr === "AWAY" || homeTeamAbbr === "HOME") {
+      setLifetimeMatchup(null);
+      setGameInjuries({ away: [], home: [] });
+      return;
+    }
+    let cancelled = false;
+    fetch(`${API_BASE}/matchup/lifetime/${awayTeamAbbr}/${homeTeamAbbr}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: LifetimeMatchup | null) => {
+        if (!cancelled && d?.teams) setLifetimeMatchup(d);
+      })
+      .catch(() => {});
+
+    Promise.all([
+      fetch(`${API_BASE}/injuries?team=${awayTeamAbbr}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch(`${API_BASE}/injuries?team=${homeTeamAbbr}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([awayRes, homeRes]) => {
+      if (!cancelled) {
+        setGameInjuries({
+          away: Array.isArray(awayRes?.injuries) ? awayRes.injuries : [],
+          home: Array.isArray(homeRes?.injuries) ? homeRes.injuries : [],
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedGame?.id, awayTeamAbbr, homeTeamAbbr]);
 
   // Goal celebration state
   const [goalCelebration, setGoalCelebration] = useState<{ visible: boolean; teamAbbr: string; teamName: string } | null>(null);
@@ -141,6 +223,8 @@ export default function Dashboard() {
     setOfficialScore(null);
     setGoalCelebration(null);
     setMatchups(null);
+    setShootout(null);
+    setGameInsights(null);
     setGameClock(null);
     setPeriodDescriptor(null);
     setGamesCollapsed(false);
@@ -373,6 +457,9 @@ export default function Dashboard() {
     if (payload.powerPlay !== undefined) {
       setPowerPlay(payload.powerPlay);
     }
+    if (payload.shootout !== undefined) {
+      setShootout(payload.shootout);
+    }
 
     const currentGameState = updatedState || selectedGame.gameState;
 
@@ -569,7 +656,7 @@ export default function Dashboard() {
         fetch(`${API_BASE}/boxscore/${gid}`, { cache: "no-store" })
       ]);
 
-      // 2. Fetch matchups asynchronously in background without blocking win probability
+      // 2. Fetch matchups & game insights asynchronously in background without blocking win probability
       fetch(`${API_BASE}/matchups/${gid}`, { cache: "no-store" })
         .then(res => res.ok ? res.json() : null)
         .then(matchData => {
@@ -578,6 +665,15 @@ export default function Dashboard() {
           }
         })
         .catch(err => console.warn("Failed to load matchups in background", err));
+
+      fetch(`${API_BASE}/game/${gid}/insights`, { cache: "no-store" })
+        .then(res => res.ok ? res.json() : null)
+        .then((insData: GameInsights | null) => {
+          if (insData && String(insData.gameId) === String(gid)) {
+            setGameInsights(insData);
+          }
+        })
+        .catch(err => console.warn("Failed to load game insights", err));
 
       let newShots: Shot[] | null = null;
       let newPlays: PlayEvent[] | null = null;
@@ -589,6 +685,7 @@ export default function Dashboard() {
             winProbability?: { homeProb: number, awayProb: number };
             timeouts?: TimeoutsInfo;
             powerPlay?: PowerPlayInfo;
+            shootout?: ShootoutInfo | null;
           };
           newShots = xgData.shots ?? [];
           newPlays = xgData.playByPlay ?? [];
@@ -600,6 +697,9 @@ export default function Dashboard() {
           }
           if (xgData.powerPlay !== undefined) {
             setPowerPlay(xgData.powerPlay);
+          }
+          if (xgData.shootout !== undefined) {
+            setShootout(xgData.shootout);
           }
         } catch (e) {
           console.warn("Failed to parse xg data", e);
@@ -1086,6 +1186,7 @@ export default function Dashboard() {
                 startTimeUTC={selectedGame.startTimeUTC}
                 timeouts={timeouts}
                 powerPlay={powerPlay}
+                shootout={shootout}
                 testPenaltyPreview={testPenaltyPreview}
                 onDismissTestPenalty={() => setTestPenaltyPreview(false)}
               />
@@ -1187,18 +1288,54 @@ export default function Dashboard() {
                 />
               </div>
 
-              {matchups && (
-                <MatchupBoard 
-                  matchups={matchups} 
-                  homeTeamId={homeTeamId} 
-                  homeAbbr={homeTeamAbbr} 
-                  awayAbbr={awayTeamAbbr} 
-                />
-              )}
+              <GameInsightsPanel
+                insights={gameInsights}
+                stats={s}
+                awayTeamAbbr={awayTeamAbbr}
+                homeTeamAbbr={homeTeamAbbr}
+                homeTeamId={homeTeamId}
+                gameState={selectedGame.gameState}
+                awayRanking={teamRankings[awayTeamAbbr] ?? null}
+                homeRanking={teamRankings[homeTeamAbbr] ?? null}
+                awayInjuries={gameInjuries.away}
+                homeInjuries={gameInjuries.home}
+                lifetimeMatchup={lifetimeMatchup}
+                matchups={matchups}
+              />
             </motion.div>
           </motion.div>
         ) : null}
       </AnimatePresence>
+
+      {!selectedGame && !redZoneMode && (
+        <div className="dashboard-news-section">
+          <NewsFeedCard
+            articles={newsArticles}
+            title={newsFilterFavs && favorites.length > 0 ? "My Teams Headlines" : "Latest NHL Headlines"}
+            emptyMessage="No headlines loaded yet — make sure hockeyengine has been restarted to enable /news."
+            headerAction={
+              favorites.length > 0 ? (
+                <div className="gi-mini-seg">
+                  <button
+                    type="button"
+                    className={!newsFilterFavs ? "active" : ""}
+                    onClick={() => setNewsFilterFavs(false)}
+                  >
+                    League
+                  </button>
+                  <button
+                    type="button"
+                    className={newsFilterFavs ? "active" : ""}
+                    onClick={() => setNewsFilterFavs(true)}
+                  >
+                    My Teams
+                  </button>
+                </div>
+              ) : undefined
+            }
+          />
+        </div>
+      )}
     </div>
   );
 }
