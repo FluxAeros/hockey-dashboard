@@ -1,6 +1,7 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Shot } from "../types";
-import { TEAM_COLORS, getReadableTeamColor } from "../utils/helpers";
+import { getTeamColor, getReadableTeamColor } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 import { ShotDot } from "./ShotDot";
 
 interface HockeyRinkProps {
@@ -60,6 +61,7 @@ function useIsMobileRink(): boolean {
 }
 
 function HockeyRinkInner({ shots, homeTeamId, homeAbbr, awayAbbr }: HockeyRinkProps) {
+  const { league } = useLeague();
   const isMobile = useIsMobileRink();
   const [isExpanded, setIsExpanded] = useState(false);
   const [showAllMobile, setShowAllMobile] = useState(false);
@@ -67,10 +69,10 @@ function HockeyRinkInner({ shots, homeTeamId, homeAbbr, awayAbbr }: HockeyRinkPr
   const [selectedShotKey, setSelectedShotKey] = useState<string | null>(null);
 
   const uid = useId().replace(/:/g, "");
-  const homeColor = TEAM_COLORS[homeAbbr] || "#378ADD";
-  const awayColor = TEAM_COLORS[awayAbbr] || "#97C459";
-  const homeTextColor = getReadableTeamColor(homeAbbr);
-  const awayTextColor = getReadableTeamColor(awayAbbr);
+  const homeColor = getTeamColor(homeAbbr, league);
+  const awayColor = getTeamColor(awayAbbr, league);
+  const homeTextColor = getReadableTeamColor(homeAbbr, league);
+  const awayTextColor = getReadableTeamColor(awayAbbr, league);
 
   // Track previously seen shot keys so entrance animation only plays for newly arriving live shots
   const seenKeysRef = useRef<Set<string>>(new Set());

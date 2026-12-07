@@ -3,6 +3,7 @@ export interface TeamInfo {
   abbrev: string;
   score?: number;
   name?: { default: string };
+  logo?: string;
 }
 
 export interface TVBroadcast {
@@ -379,6 +380,7 @@ export interface StandingItem {
   wildcardSequence: number;
   gamesPlayed: number;
   wins: number;
+  otWins?: number;
   losses: number;
   otLosses: number;
   points: number;

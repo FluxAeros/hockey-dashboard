@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, ChevronDown, ChevronsDownUp, ChevronsUpDown, TrendingUp, Trophy } from "lucide-react";
 import type { StandingItem, StandingsResponse, StandingsHistoryResponse } from "../types";
-import { TEAM_COLORS, TEAM_SECONDARY_COLORS, getReadableTeamColor } from "../utils/helpers";
+import { getTeamColor, getTeamSecondaryColor, getReadableTeamColor } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 import { API_BASE } from "../utils/api";
 import { Sparkline } from "../components/Sparkline";
 import { StandingsTrendChart, type TrendMetric, type TrendSeries } from "../components/StandingsTrendChart";
@@ -104,12 +105,12 @@ function colorDistance(a: string, b: string): number {
 }
 
 /** Give each team in a chart a color that's distinguishable from the others (many NHL teams are red or navy). */
-function assignChartColors(abbrs: string[]): Record<string, string> {
+function assignChartColors(abbrs: string[], league: "nhl" | "pwhl" = "nhl"): Record<string, string> {
   const used: string[] = [];
   const out: Record<string, string> = {};
   let fb = 0;
   for (const a of abbrs) {
-    const candidates = [getReadableTeamColor(a), TEAM_SECONDARY_COLORS[a]].filter(Boolean) as string[];
+    const candidates = [getReadableTeamColor(a, league), getTeamSecondaryColor(a, league)].filter(Boolean) as string[];
     let pick = candidates.find((c) => used.every((u) => colorDistance(u, c) > 85));
     if (!pick) {
       while (fb < FALLBACK_CHART_COLORS.length - 1 && used.some((u) => colorDistance(u, FALLBACK_CHART_COLORS[fb]) < 85)) fb++;
@@ -188,6 +189,15 @@ function ClinchBadge({ code }: { code?: string }) {
 export default function Standings() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
+  const { league, config, isPwhl, leaguePath } = useLeague();
+
+  const availableTabs = useMemo(
+    () =>
+      config.hasDivisions
+        ? VIEW_TABS
+        : VIEW_TABS.filter((t) => t.id === "conference" || t.id === "league"),
+    [config.hasDivisions]
+  );
 
   const [standings, setStandings] = useState<StandingItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -197,8 +207,17 @@ export default function Standings() {
 
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const saved = sessionStorage.getItem(VIEW_STORAGE_KEY) as ViewMode | null;
+    if (!config.hasDivisions && (saved === "division" || saved === "wildcard" || !saved)) {
+      return "conference";
+    }
     return saved && VIEW_TABS.some((t) => t.id === saved) ? saved : "division";
   });
+
+  useEffect(() => {
+    if (!config.hasDivisions && (viewMode === "division" || viewMode === "wildcard")) {
+      setViewMode("conference");
+    }
+  }, [config.hasDivisions, viewMode]);
   const [sortKey, setSortKey] = useState<SortKey>("points");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => {
@@ -228,11 +247,13 @@ export default function Standings() {
 
   useEffect(() => {
     let cancelled = false;
+    setHistory(null);
+    setHistoryFailed(false);
     (async () => {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`${API_BASE}/standings/now`);
+        const res = await fetch(`${API_BASE}${config.apiPrefix}/standings/now`);
         if (!res.ok) throw new Error("Failed to load standings data");
         const data = (await res.json()) as StandingsResponse;
         if (!cancelled) setStandings(data.standings || []);
@@ -242,21 +263,23 @@ export default function Standings() {
         if (!cancelled) setLoading(false);
       }
     })();
-    // Trend history loads separately so the table never waits on it
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/standings/history?weeks=12`);
-        if (!res.ok) throw new Error("history");
-        const data = (await res.json()) as StandingsHistoryResponse;
-        if (!cancelled) setHistory(data);
-      } catch {
-        if (!cancelled) setHistoryFailed(true);
-      }
-    })();
+    if (config.hasStandingsHistory) {
+      // Trend history loads separately so the table never waits on it
+      (async () => {
+        try {
+          const res = await fetch(`${API_BASE}/standings/history?weeks=12`);
+          if (!res.ok) throw new Error("history");
+          const data = (await res.json()) as StandingsHistoryResponse;
+          if (!cancelled) setHistory(data);
+        } catch {
+          if (!cancelled) setHistoryFailed(true);
+        }
+      })();
+    }
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [config.apiPrefix, config.hasStandingsHistory]);
 
   // ---------- Derived data ----------
 
@@ -494,7 +517,7 @@ export default function Standings() {
     });
 
   const openTeam = (abbr: string) => {
-    if (abbr) navigate("/teams", { state: { selectedTeam: abbr, fromStandings: true } });
+    if (abbr) navigate(leaguePath("/teams"), { state: { selectedTeam: abbr, fromStandings: true } });
   };
 
   // ---------- Renderers ----------
@@ -508,7 +531,7 @@ export default function Standings() {
       );
     }
     const abbrs = ordered.map(abbrOf);
-    const colors = assignChartColors(abbrs);
+    const colors = assignChartColors(abbrs, league);
     const series: TrendSeries[] = ordered.map((t) => {
       const abbr = abbrOf(t);
       return {
@@ -610,8 +633,8 @@ export default function Standings() {
                     className={`st-row${below ? " is-below" : ""}`}
                     style={
                       {
-                        "--team": TEAM_COLORS[abbr] || "var(--accent-primary)",
-                        "--team-text": getReadableTeamColor(abbr),
+                        "--team": getTeamColor(abbr, league),
+                        "--team-text": getReadableTeamColor(abbr, league),
                       } as React.CSSProperties
                     }
                   >
@@ -694,8 +717,8 @@ export default function Standings() {
               className={`st-mcard${isOpen ? " is-open" : ""}${below ? " is-below" : ""}`}
               style={
                 {
-                  "--team": TEAM_COLORS[abbr] || "var(--accent-primary)",
-                  "--team-text": getReadableTeamColor(abbr),
+                  "--team": getTeamColor(abbr, league),
+                  "--team-text": getReadableTeamColor(abbr, league),
                 } as React.CSSProperties
               }
             >
@@ -844,11 +867,15 @@ export default function Standings() {
     <div className="st-page">
       <div className="st-header">
         <div className="st-title-group">
-          <h1 className="page-title">Standings</h1>
-          <p className="st-subtitle">Live NHL standings, playoff picture and weekly trends</p>
+          <h1 className="page-title">{config.name} Standings</h1>
+          <p className="st-subtitle">
+            {isPwhl
+              ? "Live PWHL standings (3-2-1-0 points system: 3 RW · 2 OTW · 1 OTL)"
+              : "Live NHL standings, playoff picture and weekly trends"}
+          </p>
         </div>
         <div className="st-tabs" role="tablist" aria-label="Standings view">
-          {VIEW_TABS.map((tab) => (
+          {availableTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"

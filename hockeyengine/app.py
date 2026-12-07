@@ -36,6 +36,7 @@ from db import (
     get_admin_analytics_summary
 )
 from cache import cache
+from providers import pwhl as pwhl_provider
 
 # Double encoding fix for special NHL characters
 def fix_double_encoding(data):
@@ -3285,6 +3286,105 @@ async def get_team_overview(team_abbr: str):
         "injuries": injuries_res.get("injuries", []) if isinstance(injuries_res, dict) else [],
         "news": news_res.get("articles", []) if isinstance(news_res, dict) else [],
     }
+
+
+# ============================================================================
+# PWHL Endpoints (HockeyTech / LeagueStat provider, normalized to Chel Statz DTOs)
+# ============================================================================
+
+@app.get("/pwhl/teams")
+async def pwhl_get_teams():
+    try:
+        tmap = await pwhl_provider.get_pwhl_teams_map(get_http_client())
+        return {
+            "seasonId": tmap["season_id"],
+            "seasonName": tmap["season_name"],
+            "teams": tmap["teams"],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL teams error: {e}")
+
+
+@app.get("/pwhl/schedule/{date}")
+async def pwhl_get_schedule(date: str):
+    try:
+        return await pwhl_provider.get_pwhl_schedule_for_date(get_http_client(), date)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL schedule error: {e}")
+
+
+@app.get("/pwhl/standings/now")
+async def pwhl_get_standings_now():
+    try:
+        return await pwhl_provider.get_pwhl_standings(get_http_client())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL standings error: {e}")
+
+
+@app.get("/pwhl/roster/{team_abbr}")
+async def pwhl_get_roster(team_abbr: str):
+    try:
+        return await pwhl_provider.get_pwhl_roster(get_http_client(), team_abbr)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="PWHL team not found.")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL roster error: {e}")
+
+
+@app.get("/pwhl/team/{team_abbr}/overview")
+async def pwhl_get_team_overview(team_abbr: str):
+    abbr = team_abbr.upper().strip()
+    try:
+        roster = await pwhl_provider.get_pwhl_roster(get_http_client(), abbr)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="PWHL team not found.")
+    except Exception:
+        roster = {"forwards": [], "defensemen": [], "goalies": []}
+    return {
+        "teamAbbr": abbr,
+        "roster": roster,
+        "coach": None,
+        "injuries": [],
+        "news": [],
+    }
+
+
+@app.get("/pwhl/player/{player_id}")
+async def pwhl_get_player(player_id: str):
+    try:
+        return await pwhl_provider.get_pwhl_player(get_http_client(), player_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="PWHL player not found.")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL player error: {e}")
+
+
+@app.get("/pwhl/game/{game_id}")
+async def pwhl_get_game(game_id: str):
+    gid = str(game_id)
+    cache_key = f"pwhl:game:{gid}"
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+    try:
+        payload = await pwhl_provider.get_pwhl_game_payload(get_http_client(), gid, xg_model=model)
+        ttl = 3600 if payload.get("gameState") == "FINAL" else 15
+        cache.set(cache_key, payload, ttl=ttl)
+        return payload
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL game error: {e}")
+
+
+@app.get("/pwhl/boxscore/{game_id}")
+async def pwhl_get_boxscore(game_id: str):
+    data = await pwhl_get_game(game_id)
+    return data.get("boxscore", {})
+
+
+@app.get("/pwhl/game/{game_id}/win-prob")
+async def pwhl_get_win_prob(game_id: str):
+    data = await pwhl_get_game(game_id)
+    return data.get("winProbability", {"homeProb": 50.0, "awayProb": 50.0})
 
 
 if __name__ == "__main__":

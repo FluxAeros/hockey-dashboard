@@ -5,7 +5,10 @@ import { useNavigate } from "react-router-dom";
 import { formatLocalDateString, isGameActiveLive, shiftDate, todayDateString } from "../utils/helpers";
 import { ChevronLeft, ChevronRight, ChevronDown, Filter, SlidersHorizontal, Star, X } from "lucide-react";
 import { NHL_TEAMS_METADATA, CONFERENCES } from "../utils/nhlDivisions";
+import { PWHL_TEAM_CONFERENCE } from "../utils/pwhlTeamsData";
+import { parseFavoriteKey } from "../utils/leagues";
 import { useAuth } from "../context/AuthContext";
+import { useLeague } from "../context/LeagueContext";
 import { API_BASE } from "../utils/api";
 import "./Schedule.css";
 
@@ -46,6 +49,11 @@ function sortGamesByStatus(games: NHLGame[]): NHLGame[] {
 export default function Schedule() {
   const navigate = useNavigate();
   const { favorites, isFavorite } = useAuth();
+  const { league, config, isPwhl, leaguePath } = useLeague();
+  const leagueFavoritesCount = useMemo(
+    () => favorites.filter((f) => parseFavoriteKey(f).league === league).length,
+    [favorites, league]
+  );
   const nhlToday = todayDateString();
 
   const [currentDate, setCurrentDate] = useState<string>(() => {
@@ -78,7 +86,8 @@ export default function Schedule() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${API_BASE}/standings/now`)
+    setTeamRecords({});
+    fetch(`${API_BASE}${config.apiPrefix}/standings/now`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d: StandingsResponse | null) => {
         if (cancelled || !d?.standings) return;
@@ -93,7 +102,7 @@ export default function Schedule() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [config.apiPrefix]);
 
   const toggleDayCollapsed = (date: string) => {
     setCollapsedDays((prev) => {
@@ -115,7 +124,7 @@ export default function Schedule() {
     const maxAttempts = 4;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const res = await fetch(`${API_BASE}/schedule/${dateStr}`);
+        const res = await fetch(`${API_BASE}${config.apiPrefix}/schedule/${dateStr}`);
         if (!res.ok) throw new Error("Failed to load schedule");
         const data = await res.json();
         if (reqId !== scheduleReqIdRef.current) return;
@@ -153,12 +162,12 @@ export default function Schedule() {
         if (attempt < maxAttempts - 1) {
           await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
         } else {
-          setError("Could not load schedule from NHL API.");
+          setError(`Could not load schedule from ${config.name} API.`);
           setLoading(false);
         }
       }
     }
-  }, []);
+  }, [config.apiPrefix, config.name]);
 
   useEffect(() => {
     fetchSchedule(currentDate);
@@ -176,22 +185,24 @@ export default function Schedule() {
 
       const awayAbbr = game.awayTeam?.abbrev;
       const homeAbbr = game.homeTeam?.abbrev;
-      const awayMeta = awayAbbr ? NHL_TEAMS_METADATA[awayAbbr] : undefined;
-      const homeMeta = homeAbbr ? NHL_TEAMS_METADATA[homeAbbr] : undefined;
+      const awayConf = isPwhl ? PWHL_TEAM_CONFERENCE[awayAbbr] : NHL_TEAMS_METADATA[awayAbbr]?.conference;
+      const homeConf = isPwhl ? PWHL_TEAM_CONFERENCE[homeAbbr] : NHL_TEAMS_METADATA[homeAbbr]?.conference;
+      const awayDiv = !isPwhl && awayAbbr ? NHL_TEAMS_METADATA[awayAbbr]?.division : undefined;
+      const homeDiv = !isPwhl && homeAbbr ? NHL_TEAMS_METADATA[homeAbbr]?.division : undefined;
 
-      if (favOnly && !isFavorite(awayAbbr) && !isFavorite(homeAbbr)) return false;
+      if (favOnly && !isFavorite(awayAbbr, league) && !isFavorite(homeAbbr, league)) return false;
 
       if (confFilter !== "ALL") {
-        if (awayMeta?.conference !== confFilter && homeMeta?.conference !== confFilter) return false;
+        if (awayConf !== confFilter && homeConf !== confFilter) return false;
       }
 
-      if (divFilter !== "ALL") {
-        if (awayMeta?.division !== divFilter && homeMeta?.division !== divFilter) return false;
+      if (config.hasDivisions && divFilter !== "ALL") {
+        if (awayDiv !== divFilter && homeDiv !== divFilter) return false;
       }
 
       return true;
     },
-    [gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, isFavorite]
+    [gameTypeFilter, selectedConference, selectedDivision, favoritesOnly, isFavorite, league, isPwhl, config.hasDivisions]
   );
 
   const findNextMatchingWeek = useCallback(
@@ -211,7 +222,7 @@ export default function Schedule() {
         while (cursor && attempts < maxAttempts) {
           attempts++;
           try {
-            const res = await fetch(`${API_BASE}/schedule/${cursor}`);
+            const res = await fetch(`${API_BASE}${config.apiPrefix}/schedule/${cursor}`);
             if (!res.ok) break;
             const data = await res.json();
             const week: GameDay[] = data.gameWeek || [];
@@ -474,14 +485,14 @@ export default function Schedule() {
               ))}
             </div>
 
-            {favorites.length > 0 && (
+            {leagueFavoritesCount > 0 && (
               <button
                 type="button"
                 className={`sc-chip${favoritesOnly ? " active fav" : ""}`}
                 onClick={handleFavoritesToggle}
               >
                 <Star size={13} className={favoritesOnly ? "fill-amber text-amber" : ""} />
-                <span>My Teams ({favorites.length})</span>
+                <span>My Teams ({leagueFavoritesCount})</span>
               </button>
             )}
           </div>
@@ -498,7 +509,8 @@ export default function Schedule() {
               </button>
             ))}
 
-            {selectedConference !== "ALL" &&
+            {config.hasDivisions &&
+              selectedConference !== "ALL" &&
               CONF_DIVISIONS[selectedConference].map((div) => (
                 <button
                   key={div}
@@ -634,7 +646,7 @@ export default function Schedule() {
                           awayRecord={teamRecords[game.awayTeam.abbrev]}
                           homeRecord={teamRecords[game.homeTeam.abbrev]}
                           onSelect={() =>
-                            navigate("/", { state: { selectedGame: game, selectedDate: day.date } })
+                            navigate(leaguePath(""), { state: { selectedGame: game, selectedDate: day.date } })
                           }
                         />
                       ))}

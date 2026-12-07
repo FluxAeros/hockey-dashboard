@@ -4,13 +4,21 @@ import { RosterCard, type RosterPlayer } from "../components/RosterCard";
 import { NewsFeedCard } from "../components/NewsFeedCard";
 import { PlayerProfileModal } from "../components/PlayerProfileModal";
 import type { TeamRankingEntry, TeamCoachInfo, InjuryItem, NewsArticleItem } from "../types";
-import { TEAM_COLORS, TEAM_SECONDARY_COLORS, getReadableTeamColor } from "../utils/helpers";
+import { getTeamColor, getTeamSecondaryColor, getReadableTeamColor } from "../utils/helpers";
 import { NHL_TEAMS, TEAM_CONFERENCE, STANLEY_CUPS, getTeamCityAndMascot } from "../utils/teamsData";
+import {
+  PWHL_TEAMS,
+  PWHL_TEAM_CONFERENCE,
+  PWHL_TEAM_NAME_PARTS,
+  WALTER_CUPS,
+  PWHL_TEAM_DESCRIPTIONS,
+} from "../utils/pwhlTeamsData";
 import { TEAM_DESCRIPTIONS } from "../utils/teamDescriptions";
 import { getCupStory } from "../utils/stanleyCupStories";
 import { ArrowLeft, Trophy, Star, ClipboardList, HeartPulse, Sparkles } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "../context/AuthContext";
+import { useLeague } from "../context/LeagueContext";
 import "./TeamsRedesign.css";
 
 import { API_BASE } from "../utils/api";
@@ -43,6 +51,7 @@ export default function Teams() {
   const isSelectingForFollow = Boolean(location.state?.fromAddFollowed);
 
   const { isFavorite, toggleFavorite } = useAuth();
+  const { league, config, isPwhl, leaguePath } = useLeague();
   const [selectedTeam, setSelectedTeam] = useState<string | null>(null);
   const [cameFromStandings, setCameFromStandings] = useState<boolean>(false);
   const [raisingTeam, setRaisingTeam] = useState<string | null>(null);
@@ -70,6 +79,17 @@ export default function Teams() {
   const [selectedCupYear, setSelectedCupYear] = useState<number | null>(null);
 
   useEffect(() => {
+    setSelectedTeam(null);
+    setRoster(null);
+    setSelectedPlayer(null);
+    setConferenceFilter("All");
+  }, [league]);
+
+  useEffect(() => {
+    if (!config.hasTeamRankings) {
+      setTeamRankings({});
+      return;
+    }
     let cancelled = false;
     fetch(`${API_BASE}/team-rankings`)
       .then((r) => (r.ok ? r.json() : null))
@@ -80,7 +100,7 @@ export default function Teams() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [config.hasTeamRankings]);
 
   const handleSelectTeam = async (abbr: string) => {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -95,8 +115,8 @@ export default function Teams() {
     setRosterTab("forwards");
 
     try {
-      const res = await fetch(`${API_BASE}/team/${abbr}/overview`);
-      if (res.status === 429) throw new Error("Too many requests to NHL API. Please wait a moment.");
+      const res = await fetch(`${API_BASE}${config.apiPrefix}/team/${abbr}/overview`);
+      if (res.status === 429) throw new Error(`Too many requests to ${config.name} API. Please wait a moment.`);
       if (res.ok) {
         const data = await res.json();
         const r = data.roster || {};
@@ -110,7 +130,7 @@ export default function Teams() {
         if (Array.isArray(data.news)) setTeamNews(data.news);
       } else {
         // Fallback to standalone roster endpoint if backend hasn't been updated yet
-        const fallback = await fetch(`${API_BASE}/roster/${abbr}`);
+        const fallback = await fetch(`${API_BASE}${config.apiPrefix}/roster/${abbr}`);
         if (!fallback.ok) throw new Error("Failed to load roster");
         const data = await fallback.json();
         setRoster({
@@ -132,17 +152,17 @@ export default function Teams() {
     if (incomingTeam && typeof incomingTeam === "string") {
       setCameFromStandings(Boolean(location.state?.fromStandings));
       handleSelectTeam(incomingTeam);
-      navigate("/teams", { replace: true, state: {} });
+      navigate(leaguePath("/teams"), { replace: true, state: {} });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state?.selectedTeam]);
 
   const handleCardClick = async (abbr: string) => {
     if (isSelectingForFollow) {
-      if (!isFavorite(abbr)) {
-        await toggleFavorite(abbr);
+      if (!isFavorite(abbr, league)) {
+        await toggleFavorite(abbr, league);
       }
-      navigate("/");
+      navigate(leaguePath(""));
       return;
     }
     handleSelectTeam(abbr);
@@ -153,7 +173,7 @@ export default function Teams() {
     setPlayerDetails(null);
     setPlayerLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/player/${player.id}`);
+      const res = await fetch(`${API_BASE}${config.apiPrefix}/player/${player.id}`);
       if (res.ok) {
         const data = await res.json();
         setPlayerDetails(data);
@@ -168,7 +188,7 @@ export default function Teams() {
   const handleBack = () => {
     if (cameFromStandings) {
       setCameFromStandings(false);
-      navigate("/standings");
+      navigate(leaguePath("/standings"));
       return;
     }
     setRaisingTeam(selectedTeam);
@@ -182,10 +202,19 @@ export default function Teams() {
     setSelectedPlayer(null);
   };
 
-  const activeTeamInfo = selectedTeam ? NHL_TEAMS.find(t => t.teamAbbrev === selectedTeam) : null;
-  const activeColor = selectedTeam ? (TEAM_COLORS[selectedTeam] || 'var(--accent-primary)') : 'transparent';
-  const activeSecondary = selectedTeam ? (TEAM_SECONDARY_COLORS[selectedTeam] || activeColor) : 'transparent';
-  const activeTextColor = selectedTeam ? getReadableTeamColor(selectedTeam) : 'var(--text-primary)';
+  const leagueTeams = isPwhl ? PWHL_TEAMS : NHL_TEAMS;
+  const leagueConferences = isPwhl ? PWHL_TEAM_CONFERENCE : TEAM_CONFERENCE;
+  const leagueCups = isPwhl ? WALTER_CUPS : STANLEY_CUPS;
+  const leagueDescriptions = isPwhl ? PWHL_TEAM_DESCRIPTIONS : TEAM_DESCRIPTIONS;
+  const getParts = (abbr: string, fallback?: string) =>
+    isPwhl
+      ? PWHL_TEAM_NAME_PARTS[abbr] || { city: "", mascot: fallback || abbr }
+      : getTeamCityAndMascot(abbr, fallback);
+
+  const activeTeamInfo = selectedTeam ? leagueTeams.find(t => t.teamAbbrev === selectedTeam) : null;
+  const activeColor = selectedTeam ? getTeamColor(selectedTeam, league) : 'transparent';
+  const activeSecondary = selectedTeam ? getTeamSecondaryColor(selectedTeam, league) : 'transparent';
+  const activeTextColor = selectedTeam ? getReadableTeamColor(selectedTeam, league) : 'var(--text-primary)';
 
   const findPlayerInjury = (p: RosterPlayer): InjuryItem | null => {
     const full = `${p.firstName.default} ${p.lastName.default}`.toLowerCase().trim();
@@ -195,8 +224,8 @@ export default function Teams() {
   };
 
   const filteredTeams = conferenceFilter === "All"
-    ? NHL_TEAMS
-    : NHL_TEAMS.filter(t => TEAM_CONFERENCE[t.teamAbbrev] === conferenceFilter);
+    ? leagueTeams
+    : leagueTeams.filter(t => leagueConferences[t.teamAbbrev] === conferenceFilter);
 
   const CONF_FILTERS: Array<"All" | "Eastern" | "Western"> = ["All", "Eastern", "Western"];
 
@@ -221,7 +250,7 @@ export default function Teams() {
                     Click any team to add them to your Live Tracker followed list
                   </span>
                 </div>
-                <button className="btn-secondary text-xs" onClick={() => navigate("/")}>
+                <button className="btn-secondary text-xs" onClick={() => navigate(leaguePath(""))}>
                   Back to Tracker
                 </button>
               </div>
@@ -246,8 +275,8 @@ export default function Teams() {
             </div>
             <div className="team-selector-grid">
               {filteredTeams.map(team => {
-                const color = TEAM_COLORS[team.teamAbbrev] || 'var(--border-primary)';
-                const cups = STANLEY_CUPS[team.teamAbbrev] || [];
+                const color = getTeamColor(team.teamAbbrev, league);
+                const cups = leagueCups[team.teamAbbrev] || [];
                 return (
                   <motion.div 
                     layoutId={`team-card-${team.teamAbbrev}`}
@@ -275,30 +304,30 @@ export default function Teams() {
                     }}
                   >
                     {cups.length > 0 && (
-                      <div className="team-card-cup-badge" title={`${cups.length} Stanley Cup${cups.length > 1 ? 's' : ''} (${cups.join(', ')})`}>
+                      <div className="team-card-cup-badge" title={`${cups.length} ${config.trophyName}${cups.length > 1 ? 's' : ''} (${cups.join(', ')})`}>
                         <Trophy size={13} className="cup-icon" />
                         <span>{cups.length}</span>
                       </div>
                     )}
                     <button
-                      className={`team-card-fav-btn ${isFavorite(team.teamAbbrev) ? 'active' : ''}`}
+                      className={`team-card-fav-btn ${isFavorite(team.teamAbbrev, league) ? 'active' : ''}`}
                       onClick={async (e) => {
                         e.stopPropagation();
-                        await toggleFavorite(team.teamAbbrev);
+                        await toggleFavorite(team.teamAbbrev, league);
                         if (isSelectingForFollow) {
-                          navigate("/");
+                          navigate(leaguePath(""));
                         }
                       }}
-                      title={isFavorite(team.teamAbbrev) ? "Unfollow team" : "Follow team"}
+                      title={isFavorite(team.teamAbbrev, league) ? "Unfollow team" : "Follow team"}
                     >
-                      <Star size={15} className={isFavorite(team.teamAbbrev) ? "fill-amber text-amber" : ""} />
+                      <Star size={15} className={isFavorite(team.teamAbbrev, league) ? "fill-amber text-amber" : ""} />
                     </button>
                     <motion.div layoutId={`team-content-${team.teamAbbrev}`} className="team-card-content">
                       <motion.img layoutId={`team-logo-${team.teamAbbrev}`} src={team.teamLogo} alt={team.teamName} className="team-logo-img" />
                       <motion.div layoutId={`team-text-${team.teamAbbrev}`} className="team-card-text">
-                        <span className="team-card-city">{getTeamCityAndMascot(team.teamAbbrev, team.teamName).city}</span>
+                        <span className="team-card-city">{getParts(team.teamAbbrev, team.teamName).city}</span>
                         <span className="team-card-mascot" style={{ color: color !== 'var(--border-primary)' ? color : 'var(--text-primary)' }}>
-                          {getTeamCityAndMascot(team.teamAbbrev, team.teamName).mascot}
+                          {getParts(team.teamAbbrev, team.teamName).mascot}
                         </span>
                       </motion.div>
                     </motion.div>
@@ -358,29 +387,30 @@ export default function Teams() {
                 <motion.div layoutId={`team-content-${selectedTeam}`} className="team-hero-header">
                   <motion.img layoutId={`team-logo-${selectedTeam}`} src={activeTeamInfo?.teamLogo} alt={activeTeamInfo?.teamName} className="team-hero-logo" />
                   <motion.div layoutId={`team-text-${selectedTeam}`} className="team-hero-title">
-                    <h1 className="team-hero-city">{getTeamCityAndMascot(selectedTeam, activeTeamInfo?.teamName).city}</h1>
+                    <h1 className="team-hero-city">{getParts(selectedTeam, activeTeamInfo?.teamName).city}</h1>
                     <h1 className="team-hero-mascot" style={{ color: activeTextColor }}>
-                      {getTeamCityAndMascot(selectedTeam, activeTeamInfo?.teamName).mascot}
+                      {getParts(selectedTeam, activeTeamInfo?.teamName).mascot}
                     </h1>
                     <span className="team-hero-accent-bar" aria-hidden="true" />
-                    {selectedTeam && (STANLEY_CUPS[selectedTeam]?.length ?? 0) > 0 && (
+                    {selectedTeam && (leagueCups[selectedTeam]?.length ?? 0) > 0 && (
                       <div className="cup-banners-section">
                         <div className="cup-banners-header">
                           <Trophy size={14} className="cup-icon" />
                           <span>
-                            {STANLEY_CUPS[selectedTeam].length} Stanley Cup
-                            {STANLEY_CUPS[selectedTeam].length > 1 ? "s" : ""} · Select a year for the story
+                            {leagueCups[selectedTeam].length} {config.trophyName}
+                            {leagueCups[selectedTeam].length > 1 ? "s" : ""}
+                            {!isPwhl ? " · Select a year for the story" : ""}
                           </span>
                         </div>
                         <div className="cup-banners-row">
-                          {STANLEY_CUPS[selectedTeam].map((yr) => {
+                          {leagueCups[selectedTeam].map((yr) => {
                             const isActive = selectedCupYear === yr;
                             return (
                               <motion.button
                                 key={yr}
                                 type="button"
                                 className={`cup-year-banner${isActive ? " active" : ""}`}
-                                onClick={() => setSelectedCupYear((prev) => (prev === yr ? null : yr))}
+                                onClick={() => !isPwhl && setSelectedCupYear((prev) => (prev === yr ? null : yr))}
                                 whileHover={{ y: -2 }}
                                 whileTap={{ scale: 0.95 }}
                               >
@@ -394,11 +424,11 @@ export default function Teams() {
                   </motion.div>
                   {selectedTeam && (
                     <button
-                      className={`team-hero-star-btn ${isFavorite(selectedTeam) ? 'active' : ''}`}
-                      onClick={() => toggleFavorite(selectedTeam)}
-                      title={isFavorite(selectedTeam) ? "Unfollow team" : "Follow team"}
+                      className={`team-hero-star-btn ${isFavorite(selectedTeam, league) ? 'active' : ''}`}
+                      onClick={() => toggleFavorite(selectedTeam, league)}
+                      title={isFavorite(selectedTeam, league) ? "Unfollow team" : "Follow team"}
                     >
-                      <Star size={18} className={isFavorite(selectedTeam) ? "fill-amber text-amber" : ""} />
+                      <Star size={18} className={isFavorite(selectedTeam, league) ? "fill-amber text-amber" : ""} />
                     </button>
                   )}
                 </motion.div>
@@ -559,12 +589,12 @@ export default function Teams() {
                 )}
 
                 {/* Peek & Expand Team Description */}
-                {selectedTeam && TEAM_DESCRIPTIONS[selectedTeam] && (
+                {selectedTeam && leagueDescriptions[selectedTeam] && (
                   <div className="team-description-peek-container" style={{ marginBottom: "2rem" }} tabIndex={0}>
                     <span className="font-semibold team-description-peek-title">About the {activeTeamInfo?.teamName}</span>
                     <div className="team-description-peek">
                       <p className="text-secondary leading-relaxed text-sm" style={{ maxWidth: "800px", margin: 0 }}>
-                        {TEAM_DESCRIPTIONS[selectedTeam]}
+                        {leagueDescriptions[selectedTeam]}
                       </p>
                     </div>
                     <span className="team-description-peek-label">Hover to read more</span>

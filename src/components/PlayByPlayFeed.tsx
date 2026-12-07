@@ -12,7 +12,8 @@ import {
   Zap,
 } from "lucide-react";
 import type { PlayEvent } from "../types";
-import { TEAM_COLORS, getReadableTeamColor } from "../utils/helpers";
+import { getTeamColor, getTeamLogoUrl, getReadableTeamColor } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 
 interface PlayByPlayFeedProps {
   plays: PlayEvent[];
@@ -47,6 +48,7 @@ export function PlayByPlayFeed({
   maxItems,
   title = "Live Play-by-Play",
 }: PlayByPlayFeedProps) {
+  const { league } = useLeague();
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [expanded, setExpanded] = useState<boolean>(false);
 
@@ -139,8 +141,8 @@ export function PlayByPlayFeed({
         <div className={`pbp-list ${compact ? "is-compact" : ""}`}>
           <AnimatePresence initial={false}>
             {filteredPlays.map((play, idx) => {
-              const teamColor = play.teamAbbr ? TEAM_COLORS[play.teamAbbr] || "#0284C7" : "#64748B";
-              const teamTextColor = play.teamAbbr ? getReadableTeamColor(play.teamAbbr) : "#475569";
+              const teamColor = play.teamAbbr ? getTeamColor(play.teamAbbr, league) : "#64748B";
+              const teamTextColor = play.teamAbbr ? getReadableTeamColor(play.teamAbbr, league) : "#475569";
               const isLatest = idx === 0 && isLive;
               const isGoal = play.category === "goal" || play.type === "goal";
               const isPenalty = play.category === "penalty" || play.type === "penalty";
@@ -191,7 +193,7 @@ export function PlayByPlayFeed({
                     {play.teamAbbr ? (
                       <div className="pbp-logo-medallion">
                         <img
-                          src={`https://assets.nhle.com/logos/nhl/svg/${play.teamAbbr}_light.svg`}
+                          src={getTeamLogoUrl(play.teamAbbr, league)}
                           alt={play.teamAbbr}
                           className="pbp-team-logo"
                           loading="lazy"

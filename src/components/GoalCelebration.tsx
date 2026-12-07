@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { NHL_TEAMS } from "../utils/teamsData";
+import { getTeamLogoUrl } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 
 interface GoalCelebrationProps {
   visible: boolean;
@@ -10,9 +12,10 @@ interface GoalCelebrationProps {
   onDone: () => void;
 }
 
-function getTeamLogo(abbr: string): string {
+function getTeamLogo(abbr: string, league: "nhl" | "pwhl"): string {
+  if (league === "pwhl") return getTeamLogoUrl(abbr, "pwhl");
   const team = NHL_TEAMS.find((t) => t.teamAbbrev === abbr);
-  return team?.teamLogo || `https://assets.nhle.com/logos/nhl/svg/${abbr}_light.svg`;
+  return team?.teamLogo || getTeamLogoUrl(abbr, "nhl");
 }
 
 /** Generate random confetti particles */
@@ -34,7 +37,8 @@ function generateParticles(color: string, count = 20) {
 }
 
 export function GoalCelebration({ visible, teamAbbr, teamColor, teamName, onDone }: GoalCelebrationProps) {
-  const logo = getTeamLogo(teamAbbr);
+  const { league } = useLeague();
+  const logo = getTeamLogo(teamAbbr, league);
   const particles = useRef(generateParticles(teamColor));
 
   // Auto-dismiss after 3.5s

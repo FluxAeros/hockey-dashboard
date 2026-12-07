@@ -1,3 +1,10 @@
+import type { LeagueId } from "./leagues";
+import {
+  PWHL_TEAM_COLORS,
+  PWHL_TEAM_SECONDARY_COLORS,
+  getPwhlTeamLogo,
+} from "./pwhlTeamsData";
+
 /**
  * Returns the current NHL game day (YYYY-MM-DD) using America/New_York with a 5:00 AM ET rollover.
  * This keeps late West Coast games and international viewers aligned with the official NHL schedule day,
@@ -256,9 +263,41 @@ const LIGHT_BG_TEXT_OVERRIDES: Record<string, string> = {
   UTA: "#2563A6",
 };
 
-export function getReadableTeamColor(abbr?: string): string {
+export function getTeamColor(abbr?: string, league: LeagueId = "nhl"): string {
   if (!abbr) return "#0284C7";
   const key = abbr.toUpperCase();
+  if (league === "pwhl") {
+    return PWHL_TEAM_COLORS[key] || "#6E2B8B";
+  }
+  return RAW_TEAM_COLORS[key] || "#0284C7";
+}
+
+export function getTeamSecondaryColor(abbr?: string, league: LeagueId = "nhl"): string {
+  if (!abbr) return "#64748B";
+  const key = abbr.toUpperCase();
+  if (league === "pwhl") {
+    return PWHL_TEAM_SECONDARY_COLORS[key] || "#C4A8E0";
+  }
+  return TEAM_SECONDARY_COLORS[key] || "#64748B";
+}
+
+export function getTeamLogoUrl(abbr?: string, league: LeagueId = "nhl", explicitLogo?: string): string {
+  if (explicitLogo) return explicitLogo;
+  if (!abbr) return "";
+  const key = abbr.toUpperCase();
+  if (league === "pwhl") {
+    return getPwhlTeamLogo(key);
+  }
+  return `https://assets.nhle.com/logos/nhl/svg/${key}_light.svg`;
+}
+
+export function getReadableTeamColor(abbr?: string, league: LeagueId = "nhl"): string {
+  if (!abbr) return "#0284C7";
+  const key = abbr.toUpperCase();
+  if (league === "pwhl") {
+    if (key === "HAM") return "#B45309";
+    return PWHL_TEAM_COLORS[key] || "#6E2B8B";
+  }
   return LIGHT_BG_TEXT_OVERRIDES[key] || RAW_TEAM_COLORS[key] || "#0284C7";
 }
 

@@ -9772,3 +9772,85 @@
     min-height: 126px;
   }
 }
+
+/* ============================================================================
+   League Switcher (NHL | PWHL)
+   ============================================================================ */
+.league-switcher {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin: 0 0.75rem 0.75rem;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 10px;
+}
+
+.league-switcher-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #475569);
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 0.42rem 0.5rem;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.league-switcher-btn:hover {
+  color: var(--text-primary, #0f172a);
+}
+
+.league-switcher-btn.active {
+  background: #ffffff;
+  color: #0284c7;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+}
+
+.league-switcher-btn.league-pwhl.active {
+  color: #6e2b8b;
+}
+
+/* Tablet collapsed rail: stack vertically */
+@media (max-width: 1024px) and (min-width: 768px) {
+  .league-switcher {
+    grid-template-columns: 1fr;
+    margin: 0 0.45rem 0.65rem;
+    padding: 3px;
+  }
+  .league-switcher-btn {
+    font-size: 0.65rem;
+    padding: 0.35rem 0.25rem;
+  }
+}
+
+/* Mobile bottom nav league pill */
+.league-mobile-toggle {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.league-mobile-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(2, 132, 199, 0.12);
+  color: #0284c7;
+}
+
+.league-mobile-toggle.league-pwhl .league-mobile-pill {
+  background: rgba(110, 43, 139, 0.14);
+  color: #6e2b8b;
+}
