@@ -1,8 +1,10 @@
 import { Flame } from "lucide-react";
 import type { GameStats, TimeoutsInfo, PowerPlayInfo, ShootoutInfo } from "../types";
-import { TEAM_COLORS, getReadableTeamColor, getPeriodClockInfo } from "../utils/helpers";
+import { getTeamColor, getTeamLogoUrl, getReadableTeamColor, getPeriodClockInfo } from "../utils/helpers";
 import { NHL_TEAMS, getTeamCityAndMascot } from "../utils/teamsData";
+import { PWHL_TEAM_NAME_PARTS } from "../utils/pwhlTeamsData";
 import { getRivalry } from "../utils/rivalries";
+import { useLeague } from "../context/LeagueContext";
 import { PenaltyBoxMugshot } from "./PenaltyBoxMugshot";
 import { ShootoutTracker } from "./ShootoutTracker";
 import { useInterpolatedClock } from "../hooks/useInterpolatedClock";
@@ -33,9 +35,10 @@ interface ScoreboardProps {
   onDismissTestPenalty?: () => void;
 }
 
-function getTeamLogo(abbr: string): string {
+function getTeamLogo(abbr: string, league: "nhl" | "pwhl"): string {
+  if (league === "pwhl") return getTeamLogoUrl(abbr, "pwhl");
   const team = NHL_TEAMS.find((t) => t.teamAbbrev === abbr);
-  return team?.teamLogo || `https://assets.nhle.com/logos/nhl/svg/${abbr}_light.svg`;
+  return team?.teamLogo || getTeamLogoUrl(abbr, "nhl");
 }
 
 export function calculateWinProbability(stats: GameStats): { homeProb: number; awayProb: number } {
@@ -75,15 +78,20 @@ export function Scoreboard({
   testPenaltyPreview,
   onDismissTestPenalty,
 }: ScoreboardProps) {
-  const awayColor = TEAM_COLORS[awayTeamAbbr] || "#006847";
-  const homeColor = TEAM_COLORS[homeTeamAbbr] || "#0284C7";
-  const awayTextColor = getReadableTeamColor(awayTeamAbbr);
-  const homeTextColor = getReadableTeamColor(homeTeamAbbr);
+  const { league, isPwhl } = useLeague();
+  const awayColor = getTeamColor(awayTeamAbbr, league);
+  const homeColor = getTeamColor(homeTeamAbbr, league);
+  const awayTextColor = getReadableTeamColor(awayTeamAbbr, league);
+  const homeTextColor = getReadableTeamColor(homeTeamAbbr, league);
 
-  const awayLogo = getTeamLogo(awayTeamAbbr);
-  const homeLogo = getTeamLogo(homeTeamAbbr);
-  const awayParts = getTeamCityAndMascot(awayTeamAbbr, awayTeamName);
-  const homeParts = getTeamCityAndMascot(homeTeamAbbr, homeTeamName);
+  const awayLogo = getTeamLogo(awayTeamAbbr, league);
+  const homeLogo = getTeamLogo(homeTeamAbbr, league);
+  const awayParts = isPwhl
+    ? PWHL_TEAM_NAME_PARTS[awayTeamAbbr] || { city: "", mascot: awayTeamName || awayTeamAbbr }
+    : getTeamCityAndMascot(awayTeamAbbr, awayTeamName);
+  const homeParts = isPwhl
+    ? PWHL_TEAM_NAME_PARTS[homeTeamAbbr] || { city: "", mascot: homeTeamName || homeTeamAbbr }
+    : getTeamCityAndMascot(homeTeamAbbr, homeTeamName);
 
   const calculated = calculateWinProbability(stats);
   const homeProb = winProbability?.homeProb ?? calculated.homeProb;

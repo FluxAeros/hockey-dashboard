@@ -1,15 +1,18 @@
 import { CalendarPlus, ChevronRight, Flame, MapPin, Tv } from "lucide-react";
 import type { NHLGame } from "../types";
 import {
-  TEAM_COLORS,
+  getTeamColor,
+  getTeamLogoUrl,
   getReadableTeamColor,
   getPeriodClockInfo,
   formatLocalGameTime,
   formatBroadcastNetworks,
 } from "../utils/helpers";
 import { getTeamCityAndMascot } from "../utils/teamsData";
+import { PWHL_TEAM_NAME_PARTS } from "../utils/pwhlTeamsData";
 import { NHL_TEAMS_METADATA } from "../utils/nhlDivisions";
 import { getRivalry } from "../utils/rivalries";
+import { useLeague } from "../context/LeagueContext";
 
 interface ScheduleGameRowProps {
   game: NHLGame;
@@ -63,6 +66,7 @@ export function ScheduleGameRow({
   homeRecord,
   onSelect,
 }: ScheduleGameRowProps) {
+  const { league, isPwhl } = useLeague();
   const state = (game.gameState || "").toUpperCase();
   const isLive = state === "LIVE" || state === "CRIT";
   const isFinal = state === "FINAL" || state === "OFF" || state === "OVER";
@@ -76,20 +80,24 @@ export function ScheduleGameRow({
   const awayLead = hasScore && awayScore > homeScore;
   const homeLead = hasScore && homeScore > awayScore;
 
-  const awayParts = getTeamCityAndMascot(awayAbbr, game.awayTeam.name?.default);
-  const homeParts = getTeamCityAndMascot(homeAbbr, game.homeTeam.name?.default);
-  const awayColor = TEAM_COLORS[awayAbbr] || "#0284c7";
-  const homeColor = TEAM_COLORS[homeAbbr] || "#0284c7";
-  const awayText = getReadableTeamColor(awayAbbr);
-  const homeText = getReadableTeamColor(homeAbbr);
+  const awayParts = isPwhl
+    ? PWHL_TEAM_NAME_PARTS[awayAbbr] || { city: "", mascot: game.awayTeam.name?.default || awayAbbr }
+    : getTeamCityAndMascot(awayAbbr, game.awayTeam.name?.default);
+  const homeParts = isPwhl
+    ? PWHL_TEAM_NAME_PARTS[homeAbbr] || { city: "", mascot: game.homeTeam.name?.default || homeAbbr }
+    : getTeamCityAndMascot(homeAbbr, game.homeTeam.name?.default);
+  const awayColor = getTeamColor(awayAbbr, league);
+  const homeColor = getTeamColor(homeAbbr, league);
+  const awayText = getReadableTeamColor(awayAbbr, league);
+  const homeText = getReadableTeamColor(homeAbbr, league);
 
   const info = getPeriodClockInfo(game.gameState, game.clock, game.periodDescriptor, game.startTimeUTC);
-  const rivalry = getRivalry(awayAbbr, homeAbbr);
+  const rivalry = isPwhl ? null : getRivalry(awayAbbr, homeAbbr);
   const broadcasts = !isFinal ? formatBroadcastNetworks(game.tvBroadcasts, 3) : [];
   const venue = game.venue?.default;
 
-  const awayMeta = NHL_TEAMS_METADATA[awayAbbr];
-  const homeMeta = NHL_TEAMS_METADATA[homeAbbr];
+  const awayMeta = !isPwhl ? NHL_TEAMS_METADATA[awayAbbr] : undefined;
+  const homeMeta = !isPwhl ? NHL_TEAMS_METADATA[homeAbbr] : undefined;
   const sameDivision =
     awayMeta && homeMeta && awayMeta.division === homeMeta.division ? awayMeta.division : null;
 
@@ -144,7 +152,7 @@ export function ScheduleGameRow({
             style={{ "--team": awayColor } as React.CSSProperties}
           >
             <img
-              src={`https://assets.nhle.com/logos/nhl/svg/${awayAbbr}_light.svg`}
+              src={getTeamLogoUrl(awayAbbr, league, game.awayTeam.logo)}
               alt={awayAbbr}
               className="sc-team-logo"
             />
@@ -175,7 +183,7 @@ export function ScheduleGameRow({
             style={{ "--team": homeColor } as React.CSSProperties}
           >
             <img
-              src={`https://assets.nhle.com/logos/nhl/svg/${homeAbbr}_light.svg`}
+              src={getTeamLogoUrl(homeAbbr, league, game.homeTeam.logo)}
               alt={homeAbbr}
               className="sc-team-logo"
             />

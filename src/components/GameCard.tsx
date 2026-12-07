@@ -3,13 +3,15 @@ import type { NHLGame } from "../types";
 import {
   STATE_COLORS,
   STATE_LABELS,
-  TEAM_COLORS,
+  getTeamColor,
+  getTeamLogoUrl,
   getReadableTeamColor,
   getPeriodClockInfo,
   formatLocalGameTime,
   formatBroadcastNetworks,
 } from "../utils/helpers";
 import { getRivalry } from "../utils/rivalries";
+import { useLeague } from "../context/LeagueContext";
 
 interface GameCardProps {
   game: NHLGame;
@@ -21,6 +23,7 @@ interface GameCardProps {
 }
 
 export function GameCard({ game, selected, onSelect, winProbability, pinned = false, onTogglePin }: GameCardProps) {
+  const { league, isPwhl } = useLeague();
   const state = game.gameState;
   const isLive = state === "LIVE" || state === "CRIT";
   const isFinal = state === "FINAL" || state === "OFF" || state === "OVER";
@@ -102,7 +105,7 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
 
   const awayAbbr = game.awayTeam.abbrev;
   const homeAbbr = game.homeTeam.abbrev;
-  const rivalry = getRivalry(awayAbbr, homeAbbr);
+  const rivalry = isPwhl ? null : getRivalry(awayAbbr, homeAbbr);
   const broadcasts = !isFinal ? formatBroadcastNetworks(game.tvBroadcasts, 3) : [];
   const awayScore = game.awayTeam.score;
   const homeScore = game.homeTeam.score;
@@ -111,10 +114,10 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
   const homeLead = hasScore && homeScore > awayScore;
 
   const prob = getWinProb();
-  const awayColor = TEAM_COLORS[awayAbbr] || "#006847";
-  const homeColor = TEAM_COLORS[homeAbbr] || "#0284C7";
-  const awayTextColor = getReadableTeamColor(awayAbbr);
-  const homeTextColor = getReadableTeamColor(homeAbbr);
+  const awayColor = getTeamColor(awayAbbr, league);
+  const homeColor = getTeamColor(homeAbbr, league);
+  const awayTextColor = getReadableTeamColor(awayAbbr, league);
+  const homeTextColor = getReadableTeamColor(homeAbbr, league);
 
   return (
     <div
@@ -169,7 +172,7 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
       <div className="game-card-teams">
         <span className="game-card-team-side">
           <img
-            src={`https://assets.nhle.com/logos/nhl/svg/${awayAbbr}_light.svg`}
+            src={getTeamLogoUrl(awayAbbr, league, game.awayTeam.logo)}
             alt={awayAbbr}
             className="game-card-team-logo"
           />
@@ -179,7 +182,7 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
         <span className="game-card-team-side">
           <span>{homeAbbr}</span>
           <img
-            src={`https://assets.nhle.com/logos/nhl/svg/${homeAbbr}_light.svg`}
+            src={getTeamLogoUrl(homeAbbr, league, game.homeTeam.logo)}
             alt={homeAbbr}
             className="game-card-team-logo"
           />

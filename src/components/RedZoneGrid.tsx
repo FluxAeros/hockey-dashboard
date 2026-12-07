@@ -2,7 +2,8 @@ import { Maximize2, PinOff, Radio, Trash2, Zap } from "lucide-react";
 import type { NHLGame } from "../types";
 import type { GameLivePayload } from "../hooks/useLiveSync";
 import { useInterpolatedClock } from "../hooks/useInterpolatedClock";
-import { TEAM_COLORS, getPeriodClockInfo, getReadableTeamColor } from "../utils/helpers";
+import { getTeamLogoUrl, getPeriodClockInfo, getReadableTeamColor, getTeamColor } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 import { PlayByPlayFeed } from "./PlayByPlayFeed";
 
 interface RedZoneGridProps {
@@ -24,6 +25,7 @@ interface RedZoneCardProps {
 }
 
 function RedZoneGameCard({ game, payload, onUnpin, onExpand }: RedZoneCardProps) {
+  const { league } = useLeague();
   const box = payload?.boxscore;
   const gameState = box?.gameState || payload?.gameState || game.gameState;
   const stateUpper = (gameState || "").toUpperCase();
@@ -43,10 +45,10 @@ function RedZoneGameCard({ game, payload, onUnpin, onExpand }: RedZoneCardProps)
   const awaySog = box?.awayTeam?.sog ?? 0;
   const homeSog = box?.homeTeam?.sog ?? 0;
 
-  const awayColor = TEAM_COLORS[awayAbbr] || "#006847";
-  const homeColor = TEAM_COLORS[homeAbbr] || "#0284C7";
-  const awayTextColor = getReadableTeamColor(awayAbbr);
-  const homeTextColor = getReadableTeamColor(homeAbbr);
+  const awayColor = getTeamColor(awayAbbr, league);
+  const homeColor = getTeamColor(homeAbbr, league);
+  const awayTextColor = getReadableTeamColor(awayAbbr, league);
+  const homeTextColor = getReadableTeamColor(homeAbbr, league);
 
   const wp = payload?.winProbability ?? game.winProbability;
   const awayProb = wp ? Math.round(wp.awayProb) : 50;
@@ -126,7 +128,7 @@ function RedZoneGameCard({ game, payload, onUnpin, onExpand }: RedZoneCardProps)
         <div className="redzone-matchup-row">
           <div className="redzone-team-side away">
             <img
-              src={`https://assets.nhle.com/logos/nhl/svg/${awayAbbr}_light.svg`}
+              src={getTeamLogoUrl(awayAbbr, league, game.awayTeam.logo)}
               alt={awayAbbr}
               className="redzone-team-logo"
             />
@@ -150,7 +152,7 @@ function RedZoneGameCard({ game, payload, onUnpin, onExpand }: RedZoneCardProps)
               {!isPre && <span className="redzone-team-sog">{homeSog} SOG</span>}
             </div>
             <img
-              src={`https://assets.nhle.com/logos/nhl/svg/${homeAbbr}_light.svg`}
+              src={getTeamLogoUrl(homeAbbr, league, game.homeTeam.logo)}
               alt={homeAbbr}
               className="redzone-team-logo"
             />

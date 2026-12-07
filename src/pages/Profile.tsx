@@ -15,6 +15,9 @@ import {
   Send,
 } from "lucide-react";
 import { NHL_TEAMS_METADATA } from "../utils/nhlDivisions";
+import { PWHL_TEAM_BY_ABBREV } from "../utils/pwhlTeamsData";
+import { parseFavoriteKey } from "../utils/leagues";
+import { getTeamLogoUrl } from "../utils/helpers";
 import { APP_VERSION } from "../utils/version";
 import {
   getPushStatus,
@@ -215,7 +218,7 @@ export default function Profile() {
           </div>
           <button
             className="btn-secondary profile-manage-btn"
-            onClick={() => navigate("/teams", { state: { fromAddFollowed: true } })}
+            onClick={() => navigate("/nhl/teams", { state: { fromAddFollowed: true } })}
             type="button"
           >
             <Users size={14} />
@@ -229,16 +232,27 @@ export default function Profile() {
           </p>
         ) : (
           <div className="profile-favorites-grid">
-            {favorites.map((abbr) => {
-              const meta = NHL_TEAMS_METADATA[abbr];
+            {favorites.map((favKey) => {
+              const { league: favLeague, abbrev } = parseFavoriteKey(favKey);
+              const name =
+                favLeague === "pwhl"
+                  ? PWHL_TEAM_BY_ABBREV[abbrev]?.teamName || abbrev
+                  : NHL_TEAMS_METADATA[abbrev]?.name || abbrev;
               return (
-                <div key={abbr} className="profile-fav-pill">
+                <div key={favKey} className="profile-fav-pill">
                   <img
-                    src={`https://assets.nhle.com/logos/nhl/svg/${abbr}_light.svg`}
-                    alt={abbr}
+                    src={getTeamLogoUrl(abbrev, favLeague)}
+                    alt={abbrev}
                     className="profile-fav-logo"
                   />
-                  <span className="profile-fav-name">{meta?.name || abbr}</span>
+                  <span className="profile-fav-name">
+                    {name}
+                    {favLeague === "pwhl" && (
+                      <span style={{ marginLeft: 6, fontSize: "0.68rem", opacity: 0.7, fontWeight: 700 }}>
+                        PWHL
+                      </span>
+                    )}
+                  </span>
                 </div>
               );
             })}

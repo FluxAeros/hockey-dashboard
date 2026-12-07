@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { useAuth } from "../context/AuthContext";
+import { useLeague } from "../context/LeagueContext";
 import { useNavigate } from "react-router-dom";
 import { Star, Flame, Trophy, Calendar, Sparkles, ChevronDown, MoveHorizontal } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -24,6 +25,8 @@ const FOLLOWED_HUB_STORAGE_KEY = "chelstatz_followed_hub_expanded";
 
 export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: FollowedTeamsWidgetProps) {
   const { user, favorites, toggleFavorite, openAuthModal } = useAuth();
+  const { isPwhl } = useLeague();
+  const nhlFavorites = favorites.filter((f) => !f.startsWith("PWHL:"));
   const navigate = useNavigate();
   const [feedData, setFeedData] = useState<TailoredFeedData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -52,7 +55,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
   }, [isCollapsed]);
 
   const fetchFeed = useCallback(async () => {
-    if (favorites.length === 0) {
+    if (isPwhl || nhlFavorites.length === 0) {
       setFeedData(null);
       return;
     }
@@ -137,7 +140,9 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
     fetchFeed();
   }, [fetchFeed]);
 
-  if (favorites.length === 0) {
+  if (isPwhl) return null;
+
+  if (nhlFavorites.length === 0) {
     if (isGameSelected) return null; // Don't show empty promo if user is actively watching a game
 
     return (

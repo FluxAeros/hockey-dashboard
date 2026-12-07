@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, type ReactNode, useCallback } from "react";
 import { API_BASE } from "../utils/api";
 import { syncPushSubscriptionTeams } from "../utils/pushNotifications";
+import { toFavoriteKey, type LeagueId } from "../utils/leagues";
 import type { User } from "../types";
 
 export type { User };
@@ -20,8 +21,8 @@ interface AuthContextType {
   login: (username_or_email: string, password: string) => Promise<void>;
   register: (username: string, email: string, password: string) => Promise<void>;
   logout: () => void;
-  toggleFavorite: (teamAbbrev: string) => Promise<void>;
-  isFavorite: (teamAbbrev: string) => boolean;
+  toggleFavorite: (teamAbbrev: string, league?: LeagueId) => Promise<void>;
+  isFavorite: (teamAbbrev: string, league?: LeagueId) => boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -175,8 +176,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(USER_KEY);
   };
 
-  const toggleFavorite = async (teamAbbrev: string) => {
-    const upper = teamAbbrev.toUpperCase();
+  const toggleFavorite = async (teamAbbrev: string, league: LeagueId = "nhl") => {
+    const upper = toFavoriteKey(league, teamAbbrev);
+    if (!upper) return;
     const isFav = favorites.includes(upper);
     const updated = isFav ? favorites.filter((f) => f !== upper) : [...favorites, upper];
     
@@ -207,8 +209,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const isFavorite = (teamAbbrev: string) => {
-    return favorites.includes(teamAbbrev?.toUpperCase());
+  const isFavorite = (teamAbbrev: string, league: LeagueId = "nhl") => {
+    const key = toFavoriteKey(league, teamAbbrev);
+    return key ? favorites.includes(key) : false;
   };
 
   return (

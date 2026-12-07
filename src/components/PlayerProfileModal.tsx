@@ -4,7 +4,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Award, Flame, HeartPulse, X } from "lucide-react";
 import type { RosterPlayer } from "./RosterCard";
 import type { InjuryItem } from "../types";
-import { TEAM_COLORS, TEAM_SECONDARY_COLORS, getReadableTeamColor } from "../utils/helpers";
+import { getTeamColor, getTeamSecondaryColor, getReadableTeamColor } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 
 interface PlayerProfileModalProps {
   player: RosterPlayer | null;
@@ -43,6 +44,7 @@ export function PlayerProfileModal({
   injury,
   onClose,
 }: PlayerProfileModalProps) {
+  const { league, config } = useLeague();
   const [careerTab, setCareerTab] = useState<"reg" | "po">("reg");
 
   // Lock background page scrolling & allow Escape key to close while modal is open
@@ -65,9 +67,9 @@ export function PlayerProfileModal({
     };
   }, [player, onClose]);
 
-  const primaryColor = TEAM_COLORS[teamAbbr] || "#0284c7";
-  const secondaryColor = TEAM_SECONDARY_COLORS[teamAbbr] || primaryColor;
-  const readableColor = getReadableTeamColor(teamAbbr);
+  const primaryColor = getTeamColor(teamAbbr, league);
+  const secondaryColor = getTeamSecondaryColor(teamAbbr, league);
+  const readableColor = getReadableTeamColor(teamAbbr, league);
 
   const isGoalie = player?.positionCode === "G";
 
@@ -80,19 +82,19 @@ export function PlayerProfileModal({
       };
     }
     const nhlReg = (details?.seasonTotals || []).filter(
-      (s: any) => s.leagueAbbrev === "NHL" && s.gameTypeId === 2
+      (s: any) => s.leagueAbbrev === config.name && s.gameTypeId === 2
     );
     return nhlReg.length > 0 ? nhlReg[nhlReg.length - 1] : null;
-  }, [details]);
+  }, [details, config.name]);
 
   const nhlSeasons = useMemo(() => {
     const gameTypeId = careerTab === "reg" ? 2 : 3;
     return (details?.seasonTotals || [])
-      .filter((s: any) => s.leagueAbbrev === "NHL" && s.gameTypeId === gameTypeId)
+      .filter((s: any) => s.leagueAbbrev === config.name && s.gameTypeId === gameTypeId)
       .slice()
       .reverse()
       .slice(0, 8);
-  }, [details, careerTab]);
+  }, [details, careerTab, config.name]);
 
   const careerTotals = useMemo(() => {
     return careerTab === "reg"

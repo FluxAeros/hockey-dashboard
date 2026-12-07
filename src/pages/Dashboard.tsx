@@ -28,23 +28,28 @@ import { FollowedTeamsWidget } from "../components/FollowedTeamsWidget";
 import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Radio } from "lucide-react";
 import { DatePicker } from "../components/DatePicker";
 import { NHL_TEAMS_METADATA } from "../utils/nhlDivisions";
-import { TEAM_COLORS } from "../utils/helpers";
+import { PWHL_TEAM_BY_ABBREV } from "../utils/pwhlTeamsData";
+import { getTeamColor, getTeamLogoUrl } from "../utils/helpers";
 import { GoalCelebration } from "../components/GoalCelebration";
 import { API_BASE } from "../utils/api";
 import { useLiveSync, type GameLivePayload } from "../hooks/useLiveSync";
 import { useAuth } from "../context/AuthContext";
+import { useLeague } from "../context/LeagueContext";
 import { notifyFeedEvent } from "../utils/pushNotifications";
 
 const REFRESH_INTERVAL = 4000;
 const PINNED_STORAGE_KEY = "chelstatz_pinned_games";
 const MAX_PINNED_GAMES = 6;
 
-function resolveTeamFullName(team: any, fallbackAbbr: string): string {
+function resolveTeamFullName(team: any, fallbackAbbr: string, isPwhl = false): string {
   if (team?.name?.default) return team.name.default;
   if (team?.placeName?.default && team?.commonName?.default) {
     return `${team.placeName.default} ${team.commonName.default}`;
   }
   const abbr = (team?.abbrev || fallbackAbbr || "").toUpperCase();
+  if (isPwhl && abbr && PWHL_TEAM_BY_ABBREV[abbr]) {
+    return PWHL_TEAM_BY_ABBREV[abbr].teamName;
+  }
   if (abbr && NHL_TEAMS_METADATA[abbr]) {
     return NHL_TEAMS_METADATA[abbr].name;
   }
@@ -55,6 +60,7 @@ export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const { favorites } = useAuth();
+  const { league, config, isPwhl, leaguePath } = useLeague();
   const seenNotifyEventIdsRef = useRef<Record<string, Set<string>>>({});
   const scheduleGamesRef = useRef<NHLGame[]>([]);
   
@@ -138,6 +144,10 @@ export default function Dashboard() {
   const [officialScore, setOfficialScore] = useState<{ homeGoals: number, awayGoals: number, homeShots: number, awayShots: number } | null>(null);
 
   useEffect(() => {
+    if (!config.hasTeamRankings) {
+      setTeamRankings({});
+      return;
+    }
     let cancelled = false;
     fetch(`${API_BASE}/team-rankings`)
       .then((r) => (r.ok ? r.json() : null))
@@ -148,12 +158,17 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [config.hasTeamRankings]);
 
   // Load league or followed-team news for the slate view
   useEffect(() => {
+    if (!config.hasNews) {
+      setNewsArticles([]);
+      return;
+    }
     let cancelled = false;
-    const qs = newsFilterFavs && favorites.length > 0 ? `?teams=${favorites.join(",")}&limit=6` : "?limit=6";
+    const nhlFavs = favorites.filter((f) => !f.startsWith("PWHL:"));
+    const qs = newsFilterFavs && nhlFavs.length > 0 ? `?teams=${nhlFavs.join(",")}&limit=6` : "?limit=6";
     fetch(`${API_BASE}/news${qs}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -163,11 +178,18 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [newsFilterFavs, favorites]);
+  }, [newsFilterFavs, favorites, config.hasNews]);
 
   // Load 10-season H2H & injury reports whenever a game matchup is active
   useEffect(() => {
-    if (!selectedGame || !awayTeamAbbr || !homeTeamAbbr || awayTeamAbbr === "AWAY" || homeTeamAbbr === "HOME") {
+    if (
+      !config.hasInjuries ||
+      !selectedGame ||
+      !awayTeamAbbr ||
+      !homeTeamAbbr ||
+      awayTeamAbbr === "AWAY" ||
+      homeTeamAbbr === "HOME"
+    ) {
       setLifetimeMatchup(null);
       setGameInjuries({ away: [], home: [] });
       return;
@@ -195,7 +217,7 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [selectedGame?.id, awayTeamAbbr, homeTeamAbbr]);
+  }, [selectedGame?.id, awayTeamAbbr, homeTeamAbbr, config.hasInjuries]);
 
   // Goal celebration state
   const [goalCelebration, setGoalCelebration] = useState<{ visible: boolean; teamAbbr: string; teamName: string } | null>(null);
@@ -249,7 +271,7 @@ export default function Dashboard() {
     const maxAttempts = 4;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const res = await fetch(`${API_BASE}/schedule/${date}`);
+        const res = await fetch(`${API_BASE}${config.apiPrefix}/schedule/${date}`);
         if (!res.ok) throw new Error(`Schedule fetch failed (${res.status})`);
         const data = await res.json() as { games: NHLGame[], gameWeek: any[], nextStartDate?: string };
         if (reqId !== scheduleReqIdRef.current) return;
@@ -271,12 +293,19 @@ export default function Dashboard() {
           const delayMs = 700 * (attempt + 1);
           await new Promise(resolve => setTimeout(resolve, delayMs));
         } else {
-          setScheduleError("Could not load schedule from NHL API.");
+          setScheduleError(`Could not load schedule from ${config.name} API.`);
           setScheduleLoading(false);
         }
       }
     }
-  }, []);
+  }, [config.apiPrefix, config.name]);
+
+  // Reset active game state when switching between NHL and PWHL
+  useEffect(() => {
+    deselectGame();
+    setScheduleGames([]);
+    setRedZoneMode(false);
+  }, [league, deselectGame]);
 
   useEffect(() => {
     fetchSchedule(selectedDate);
@@ -290,7 +319,7 @@ export default function Dashboard() {
     [homeAbbr, awayAbbr].forEach((abbr) => {
       if (abbr) {
         const img = new Image();
-        img.src = `https://assets.nhle.com/logos/nhl/svg/${abbr}_light.svg`;
+        img.src = getTeamLogoUrl(abbr, league);
       }
     });
   }, [selectedGame]);
@@ -489,8 +518,8 @@ export default function Dashboard() {
       const newAway = box.awayTeam.score ?? 0;
       const homeAbbr = box.homeTeam.abbrev ?? selectedGame.homeTeam?.abbrev ?? "HOME";
       const awayAbbr = box.awayTeam.abbrev ?? selectedGame.awayTeam?.abbrev ?? "AWAY";
-      const homeFullName = resolveTeamFullName(box.homeTeam, homeAbbr);
-      const awayFullName = resolveTeamFullName(box.awayTeam, awayAbbr);
+      const homeFullName = resolveTeamFullName(box.homeTeam, homeAbbr, isPwhl);
+      const awayFullName = resolveTeamFullName(box.awayTeam, awayAbbr, isPwhl);
 
       setHomeTeamName(homeFullName);
       setAwayTeamName(awayFullName);
@@ -577,6 +606,7 @@ export default function Dashboard() {
     gameIds: subscribedLiveIds,
     onScheduleUpdate: handleScheduleUpdate,
     onGameUpdate: handleGameUpdate,
+    enabled: config.hasWebSocketSync,
   });
 
   // Prime initial data for pinned games in RedZone mode so feeds appear immediately
@@ -587,8 +617,8 @@ export default function Dashboard() {
     const loadPinned = async (gid: string) => {
       try {
         const [xgRes, boxRes] = await Promise.allSettled([
-          fetch(`${API_BASE}/game/${gid}`, { cache: "no-store" }),
-          fetch(`${API_BASE}/boxscore/${gid}`, { cache: "no-store" }),
+          fetch(`${API_BASE}${config.apiPrefix}/game/${gid}`, { cache: "no-store" }),
+          fetch(`${API_BASE}${config.apiPrefix}/boxscore/${gid}`, { cache: "no-store" }),
         ]);
         if (cancelled) return;
         const xgData = xgRes.status === "fulfilled" && xgRes.value.ok ? await xgRes.value.json() : null;
@@ -652,28 +682,30 @@ export default function Dashboard() {
     try {
       // 1. Fetch live game stats & boxscore concurrently for fast render
       const [xgRes, boxRes] = await Promise.allSettled([
-        fetch(`${API_BASE}/game/${gid}`, { cache: "no-store" }),
-        fetch(`${API_BASE}/boxscore/${gid}`, { cache: "no-store" })
+        fetch(`${API_BASE}${config.apiPrefix}/game/${gid}`, { cache: "no-store" }),
+        fetch(`${API_BASE}${config.apiPrefix}/boxscore/${gid}`, { cache: "no-store" })
       ]);
 
       // 2. Fetch matchups & game insights asynchronously in background without blocking win probability
-      fetch(`${API_BASE}/matchups/${gid}`, { cache: "no-store" })
-        .then(res => res.ok ? res.json() : null)
-        .then(matchData => {
-          if (matchData && matchData.team1 && matchData.team2) {
-            setMatchups(matchData);
-          }
-        })
-        .catch(err => console.warn("Failed to load matchups in background", err));
+      if (config.hasMatchups) {
+        fetch(`${API_BASE}/matchups/${gid}`, { cache: "no-store" })
+          .then(res => res.ok ? res.json() : null)
+          .then(matchData => {
+            if (matchData && matchData.team1 && matchData.team2) {
+              setMatchups(matchData);
+            }
+          })
+          .catch(err => console.warn("Failed to load matchups in background", err));
 
-      fetch(`${API_BASE}/game/${gid}/insights`, { cache: "no-store" })
-        .then(res => res.ok ? res.json() : null)
-        .then((insData: GameInsights | null) => {
-          if (insData && String(insData.gameId) === String(gid)) {
-            setGameInsights(insData);
-          }
-        })
-        .catch(err => console.warn("Failed to load game insights", err));
+        fetch(`${API_BASE}/game/${gid}/insights`, { cache: "no-store" })
+          .then(res => res.ok ? res.json() : null)
+          .then((insData: GameInsights | null) => {
+            if (insData && String(insData.gameId) === String(gid)) {
+              setGameInsights(insData);
+            }
+          })
+          .catch(err => console.warn("Failed to load game insights", err));
+      }
 
       let newShots: Shot[] | null = null;
       let newPlays: PlayEvent[] | null = null;
@@ -739,12 +771,12 @@ export default function Dashboard() {
           }
           if (boxData.homeTeam) {
             actualHomeId = boxData.homeTeam.id ?? actualHomeId;
-            setHomeTeamName(resolveTeamFullName(boxData.homeTeam, boxData.homeTeam.abbrev ?? game.homeTeam?.abbrev ?? "Home"));
+            setHomeTeamName(resolveTeamFullName(boxData.homeTeam, boxData.homeTeam.abbrev ?? game.homeTeam?.abbrev ?? "Home", isPwhl));
             setHomeTeamAbbr(boxData.homeTeam.abbrev ?? game.homeTeam?.abbrev ?? "HOME");
             setHomeTeamId(actualHomeId);
           }
           if (boxData.awayTeam) {
-            setAwayTeamName(resolveTeamFullName(boxData.awayTeam, boxData.awayTeam.abbrev ?? game.awayTeam?.abbrev ?? "Away"));
+            setAwayTeamName(resolveTeamFullName(boxData.awayTeam, boxData.awayTeam.abbrev ?? game.awayTeam?.abbrev ?? "Away", isPwhl));
             setAwayTeamAbbr(boxData.awayTeam.abbrev ?? game.awayTeam?.abbrev ?? "AWAY");
           }
           if (boxData.homeTeam && boxData.awayTeam) {
@@ -752,8 +784,8 @@ export default function Dashboard() {
             const newAway = boxData.awayTeam.score ?? 0;
             const homeAbbr = boxData.homeTeam.abbrev ?? game.homeTeam?.abbrev ?? "HOME";
             const awayAbbr = boxData.awayTeam.abbrev ?? game.awayTeam?.abbrev ?? "AWAY";
-            const homeFullName = resolveTeamFullName(boxData.homeTeam, homeAbbr);
-            const awayFullName = resolveTeamFullName(boxData.awayTeam, awayAbbr);
+            const homeFullName = resolveTeamFullName(boxData.homeTeam, homeAbbr, isPwhl);
+            const awayFullName = resolveTeamFullName(boxData.awayTeam, awayAbbr, isPwhl);
 
             // Goal detection: compare against previous known score
             const prev = prevScoreRef.current;
@@ -889,8 +921,8 @@ export default function Dashboard() {
     setShots([]);
     setPlayByPlay([]);
     setHomeTeamId(game.homeTeam?.id ?? null);
-    setHomeTeamName(resolveTeamFullName(game.homeTeam, game.homeTeam?.abbrev ?? "Home"));
-    setAwayTeamName(resolveTeamFullName(game.awayTeam, game.awayTeam?.abbrev ?? "Away"));
+    setHomeTeamName(resolveTeamFullName(game.homeTeam, game.homeTeam?.abbrev ?? "Home", isPwhl));
+    setAwayTeamName(resolveTeamFullName(game.awayTeam, game.awayTeam?.abbrev ?? "Away", isPwhl));
     setHomeTeamAbbr(game.homeTeam?.abbrev ?? "HOME");
     setAwayTeamAbbr(game.awayTeam?.abbrev ?? "AWAY");
     setGameStatus("loading");
@@ -908,7 +940,7 @@ export default function Dashboard() {
     if (location.state?.selectedGame) {
       handleSelectGame(location.state.selectedGame);
       // Clear state so it doesn't re-trigger on refresh
-      navigate("/", { replace: true, state: {} });
+      navigate(leaguePath(""), { replace: true, state: {} });
     }
   }, [location.state, handleSelectGame, navigate]);
 
@@ -973,7 +1005,7 @@ export default function Dashboard() {
       let attempts = 0;
       while (cursor && attempts < 52) {
         attempts++;
-        const res = await fetch(`${API_BASE}/schedule/${cursor}`);
+        const res = await fetch(`${API_BASE}${config.apiPrefix}/schedule/${cursor}`);
         if (!res.ok) break;
         const data = await res.json() as { games: NHLGame[], gameWeek: any[], nextStartDate?: string };
         const week = data.gameWeek ?? [];
@@ -1133,7 +1165,7 @@ export default function Dashboard() {
         <GoalCelebration
           visible={goalCelebration.visible}
           teamAbbr={goalCelebration.teamAbbr}
-          teamColor={TEAM_COLORS[goalCelebration.teamAbbr] || "#ffffff"}
+          teamColor={getTeamColor(goalCelebration.teamAbbr, league)}
           teamName={goalCelebration.teamName}
           onDone={() => setGoalCelebration(null)}
         />
