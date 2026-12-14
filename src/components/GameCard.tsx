@@ -23,7 +23,7 @@ interface GameCardProps {
 }
 
 export function GameCard({ game, selected, onSelect, winProbability, pinned = false, onTogglePin }: GameCardProps) {
-  const { league, isPwhl } = useLeague();
+  const { league } = useLeague();
   const state = game.gameState;
   const isLive = state === "LIVE" || state === "CRIT";
   const isFinal = state === "FINAL" || state === "OFF" || state === "OVER";
@@ -105,7 +105,7 @@ export function GameCard({ game, selected, onSelect, winProbability, pinned = fa
 
   const awayAbbr = game.awayTeam.abbrev;
   const homeAbbr = game.homeTeam.abbrev;
-  const rivalry = isPwhl ? null : getRivalry(awayAbbr, homeAbbr);
+  const rivalry = getRivalry(awayAbbr, homeAbbr, league);
   const broadcasts = !isFinal ? formatBroadcastNetworks(game.tvBroadcasts, 3) : [];
   const awayScore = game.awayTeam.score;
   const homeScore = game.homeTeam.score;

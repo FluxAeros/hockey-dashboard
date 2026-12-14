@@ -865,10 +865,15 @@ def query_news_articles_db(
     team_abbrs: Optional[List[str]] = None,
     limit: int = 20,
     since_iso: Optional[str] = None,
+    league: str = "nhl",
 ) -> List[Dict[str, Any]]:
     session = SessionLocal()
     try:
         q = session.query(NewsArticle)
+        if league == "pwhl":
+            q = q.filter(NewsArticle.guid.like("pwhl:%"))
+        else:
+            q = q.filter(~NewsArticle.guid.like("pwhl:%"))
         if since_iso:
             try:
                 since_dt = datetime.datetime.fromisoformat(since_iso.replace("Z", ""))

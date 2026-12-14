@@ -15,6 +15,8 @@ export interface LeagueConfig {
   hasInjuries: boolean;
   hasNews: boolean;
   hasMatchups: boolean;
+  hasGameInsights: boolean;
+  hasLifetimeMatchup: boolean;
   hasWebSocketSync: boolean;
   pointsSystem: "2-1-0" | "3-2-1-0";
   trophyName: string;
@@ -36,6 +38,8 @@ export const LEAGUE_CONFIGS: Record<LeagueId, LeagueConfig> = {
     hasInjuries: true,
     hasNews: true,
     hasMatchups: true,
+    hasGameInsights: true,
+    hasLifetimeMatchup: true,
     hasWebSocketSync: true,
     pointsSystem: "2-1-0",
     trophyName: "Stanley Cup",
@@ -50,12 +54,14 @@ export const LEAGUE_CONFIGS: Record<LeagueId, LeagueConfig> = {
     routePrefix: "/pwhl",
     hasDivisions: false,
     hasWildCard: false,
-    hasStandingsHistory: false,
-    hasTeamRankings: false,
+    hasStandingsHistory: true,
+    hasTeamRankings: true,
     hasInjuries: false,
-    hasNews: false,
+    hasNews: true,
     hasMatchups: false,
-    hasWebSocketSync: false,
+    hasGameInsights: true,
+    hasLifetimeMatchup: true,
+    hasWebSocketSync: true,
     pointsSystem: "3-2-1-0",
     trophyName: "Walter Cup",
     playoffCutoffPerConference: 4,

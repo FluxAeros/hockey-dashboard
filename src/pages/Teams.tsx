@@ -12,6 +12,7 @@ import {
   PWHL_TEAM_NAME_PARTS,
   WALTER_CUPS,
   PWHL_TEAM_DESCRIPTIONS,
+  getWalterCupStory,
 } from "../utils/pwhlTeamsData";
 import { TEAM_DESCRIPTIONS } from "../utils/teamDescriptions";
 import { getCupStory } from "../utils/stanleyCupStories";
@@ -82,7 +83,9 @@ export default function Teams() {
     setSelectedTeam(null);
     setRoster(null);
     setSelectedPlayer(null);
+    setSelectedCupYear(null);
     setConferenceFilter("All");
+    hasAnimatedGrid.current = false;
   }, [league]);
 
   useEffect(() => {
@@ -91,7 +94,8 @@ export default function Teams() {
       return;
     }
     let cancelled = false;
-    fetch(`${API_BASE}/team-rankings`)
+    setTeamRankings({});
+    fetch(`${API_BASE}${config.apiPrefix}/team-rankings`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!cancelled && d?.rankings) setTeamRankings(d.rankings);
@@ -100,7 +104,7 @@ export default function Teams() {
     return () => {
       cancelled = true;
     };
-  }, [config.hasTeamRankings]);
+  }, [config.hasTeamRankings, config.apiPrefix]);
 
   const handleSelectTeam = async (abbr: string) => {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -235,7 +239,7 @@ export default function Teams() {
       <AnimatePresence>
         {!selectedTeam && (
           <motion.div 
-            key="grid-view"
+            key={`grid-view-${league}`}
             initial={hasAnimatedGrid.current ? false : "hidden"}
             animate="visible"
             exit="exit"
@@ -279,8 +283,8 @@ export default function Teams() {
                 const cups = leagueCups[team.teamAbbrev] || [];
                 return (
                   <motion.div 
-                    layoutId={`team-card-${team.teamAbbrev}`}
-                    key={team.teamAbbrev}
+                    layoutId={`team-card-${league}-${team.teamAbbrev}`}
+                    key={`${league}-${team.teamAbbrev}`}
                     variants={teamCardVariants}
                     className={`team-card-btn ${isSelectingForFollow ? 'selectable-follow-card' : ''}`}
                     onClick={() => handleCardClick(team.teamAbbrev)}
@@ -322,9 +326,9 @@ export default function Teams() {
                     >
                       <Star size={15} className={isFavorite(team.teamAbbrev, league) ? "fill-amber text-amber" : ""} />
                     </button>
-                    <motion.div layoutId={`team-content-${team.teamAbbrev}`} className="team-card-content">
-                      <motion.img layoutId={`team-logo-${team.teamAbbrev}`} src={team.teamLogo} alt={team.teamName} className="team-logo-img" />
-                      <motion.div layoutId={`team-text-${team.teamAbbrev}`} className="team-card-text">
+                    <motion.div layoutId={`team-content-${league}-${team.teamAbbrev}`} className="team-card-content">
+                      <motion.img layoutId={`team-logo-${league}-${team.teamAbbrev}`} src={team.teamLogo} alt={team.teamName} className="team-logo-img" />
+                      <motion.div layoutId={`team-text-${league}-${team.teamAbbrev}`} className="team-card-text">
                         <span className="team-card-city">{getParts(team.teamAbbrev, team.teamName).city}</span>
                         <span className="team-card-mascot" style={{ color: color !== 'var(--border-primary)' ? color : 'var(--text-primary)' }}>
                           {getParts(team.teamAbbrev, team.teamName).mascot}
@@ -384,9 +388,9 @@ export default function Teams() {
                     aria-hidden="true"
                   />
                 )}
-                <motion.div layoutId={`team-content-${selectedTeam}`} className="team-hero-header">
-                  <motion.img layoutId={`team-logo-${selectedTeam}`} src={activeTeamInfo?.teamLogo} alt={activeTeamInfo?.teamName} className="team-hero-logo" />
-                  <motion.div layoutId={`team-text-${selectedTeam}`} className="team-hero-title">
+                <motion.div layoutId={`team-content-${league}-${selectedTeam}`} className="team-hero-header">
+                  <motion.img layoutId={`team-logo-${league}-${selectedTeam}`} src={activeTeamInfo?.teamLogo} alt={activeTeamInfo?.teamName} className="team-hero-logo" />
+                  <motion.div layoutId={`team-text-${league}-${selectedTeam}`} className="team-hero-title">
                     <h1 className="team-hero-city">{getParts(selectedTeam, activeTeamInfo?.teamName).city}</h1>
                     <h1 className="team-hero-mascot" style={{ color: activeTextColor }}>
                       {getParts(selectedTeam, activeTeamInfo?.teamName).mascot}
@@ -398,8 +402,7 @@ export default function Teams() {
                           <Trophy size={14} className="cup-icon" />
                           <span>
                             {leagueCups[selectedTeam].length} {config.trophyName}
-                            {leagueCups[selectedTeam].length > 1 ? "s" : ""}
-                            {!isPwhl ? " · Select a year for the story" : ""}
+                            {leagueCups[selectedTeam].length > 1 ? "s" : ""} · Select a year for the story
                           </span>
                         </div>
                         <div className="cup-banners-row">
@@ -410,7 +413,7 @@ export default function Teams() {
                                 key={yr}
                                 type="button"
                                 className={`cup-year-banner${isActive ? " active" : ""}`}
-                                onClick={() => !isPwhl && setSelectedCupYear((prev) => (prev === yr ? null : yr))}
+                                onClick={() => setSelectedCupYear((prev) => (prev === yr ? null : yr))}
                                 whileHover={{ y: -2 }}
                                 whileTap={{ scale: 0.95 }}
                               >
@@ -433,13 +436,15 @@ export default function Teams() {
                   )}
                 </motion.div>
 
-                {/* Animated Stanley Cup Story Drawer */}
+                {/* Animated Championship Story Drawer */}
                 <AnimatePresence mode="wait">
                   {selectedTeam && selectedCupYear != null && (() => {
-                    const story = getCupStory(selectedTeam, selectedCupYear, activeTeamInfo?.teamName || selectedTeam);
+                    const story = isPwhl
+                      ? getWalterCupStory(selectedTeam, selectedCupYear, activeTeamInfo?.teamName || selectedTeam)
+                      : getCupStory(selectedTeam, selectedCupYear, activeTeamInfo?.teamName || selectedTeam);
                     return (
                       <motion.div
-                        key={`${selectedTeam}-${selectedCupYear}`}
+                        key={`${league}-${selectedTeam}-${selectedCupYear}`}
                         className="cup-story-card"
                         initial={{ opacity: 0, y: -8, scale: 0.98 }}
                         animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -449,7 +454,7 @@ export default function Teams() {
                         <div className="cup-story-top">
                           <div className="cup-story-title-group">
                             <span className="cup-story-year-pill">
-                              <Sparkles size={12} /> {story.year} STANLEY CUP
+                              <Sparkles size={12} /> {story.year} {config.trophyName.toUpperCase()}
                             </span>
                             <h3 className="cup-story-headline">{story.headline}</h3>
                           </div>
@@ -459,7 +464,7 @@ export default function Teams() {
                             </span>
                             {story.mvp && (
                               <span className="cup-story-chip mvp">
-                                Conn Smythe: {story.mvp}
+                                {isPwhl ? "Ilana Kloss MVP" : "Conn Smythe"}: {story.mvp}
                               </span>
                             )}
                           </div>
@@ -483,7 +488,9 @@ export default function Teams() {
                   const rec = coachInfo?.seasonRecord;
                   const rankBadge = (rank?: number) => {
                     if (!rank) return null;
-                    const tier = rank <= 8 ? "top" : rank >= 25 ? "bot" : "mid";
+                    const topCut = isPwhl ? 4 : 8;
+                    const botCut = isPwhl ? 9 : 25;
+                    const tier = rank <= topCut ? "top" : rank >= botCut ? "bot" : "mid";
                     return <span className={`team-rank-badge ${tier}`}>#{rank}</span>;
                   };
                   return (
@@ -544,41 +551,43 @@ export default function Teams() {
 
                 {/* Injury Report & Latest Team News */}
                 {selectedTeam && (
-                  <div className="team-intel-grid">
-                    <section className="team-injury-card">
-                      <div className="team-injury-header">
-                        <HeartPulse size={15} />
-                        <span>Injury Report ({teamInjuries.length})</span>
-                      </div>
-                      {teamInjuries.length === 0 ? (
-                        <div className="news-empty">No reported injuries for {selectedTeam}.</div>
-                      ) : (
-                        <div className="team-injury-list">
-                          {teamInjuries.map((inj) => {
-                            const stLow = (inj.status || "").toLowerCase();
-                            const badgeCls = stLow.includes("day")
-                              ? "dtd"
-                              : stLow.includes("ir") || stLow.includes("reserve")
-                                ? "ir"
-                                : "out";
-                            return (
-                              <div key={inj.sourceKey} className="team-injury-row">
-                                <div className="team-injury-main">
-                                  <span className="team-injury-name">
-                                    {inj.playerName}
-                                    {inj.position ? <small> · {inj.position}</small> : null}
-                                  </span>
-                                  {inj.shortComment && (
-                                    <span className="team-injury-note">{inj.shortComment}</span>
-                                  )}
-                                </div>
-                                <span className={`gi-inj-badge ${badgeCls}`}>{inj.status}</span>
-                              </div>
-                            );
-                          })}
+                  <div className="team-intel-grid" style={!config.hasInjuries ? { gridTemplateColumns: "1fr" } : undefined}>
+                    {config.hasInjuries && (
+                      <section className="team-injury-card">
+                        <div className="team-injury-header">
+                          <HeartPulse size={15} />
+                          <span>Injury Report ({teamInjuries.length})</span>
                         </div>
-                      )}
-                    </section>
+                        {teamInjuries.length === 0 ? (
+                          <div className="news-empty">No reported injuries for {selectedTeam}.</div>
+                        ) : (
+                          <div className="team-injury-list">
+                            {teamInjuries.map((inj) => {
+                              const stLow = (inj.status || "").toLowerCase();
+                              const badgeCls = stLow.includes("day")
+                                ? "dtd"
+                                : stLow.includes("ir") || stLow.includes("reserve")
+                                  ? "ir"
+                                  : "out";
+                              return (
+                                <div key={inj.sourceKey} className="team-injury-row">
+                                  <div className="team-injury-main">
+                                    <span className="team-injury-name">
+                                      {inj.playerName}
+                                      {inj.position ? <small> · {inj.position}</small> : null}
+                                    </span>
+                                    {inj.shortComment && (
+                                      <span className="team-injury-note">{inj.shortComment}</span>
+                                    )}
+                                  </div>
+                                  <span className={`gi-inj-badge ${badgeCls}`}>{inj.status}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
 
                     <NewsFeedCard
                       articles={teamNews}

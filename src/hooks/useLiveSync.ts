@@ -40,6 +40,7 @@ export interface GameLivePayload {
 }
 
 interface UseLiveSyncOptions {
+  league?: "nhl" | "pwhl";
   date: string;
   gameId?: number | string | null;
   gameIds?: Array<number | string>;
@@ -49,6 +50,7 @@ interface UseLiveSyncOptions {
 }
 
 export function useLiveSync({
+  league = "nhl",
   date,
   gameId = null,
   gameIds = [],
@@ -92,17 +94,21 @@ export function useLiveSync({
   const onGameUpdateRef = useRef(onGameUpdate);
   onGameUpdateRef.current = onGameUpdate;
 
+  const leagueRef = useRef(league);
+  leagueRef.current = league;
+
   const dateRef = useRef(date);
   dateRef.current = date;
 
   const gameIdsRef = useRef<string[]>(normalizedGameIds);
   gameIdsRef.current = normalizedGameIds;
 
-  const sendSubscription = useCallback((gids: string[], d: string) => {
+  const sendSubscription = useCallback((gids: string[], d: string, lg: "nhl" | "pwhl") => {
     if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
       socketRef.current.send(
         JSON.stringify({
           type: "subscribe",
+          league: lg,
           gameId: gids.length === 1 ? gids[0] : null,
           gameIds: gids,
           date: d,
@@ -148,7 +154,7 @@ export function useLiveSync({
         setIsReconnecting(false);
         retryCountRef.current = 0;
         // Send initial subscription
-        sendSubscription(gameIdsRef.current, dateRef.current);
+        sendSubscription(gameIdsRef.current, dateRef.current, leagueRef.current);
 
         // Setup ping keepalive
         if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
@@ -163,6 +169,8 @@ export function useLiveSync({
         if (!isMountedRef.current || ws !== socketRef.current) return;
         try {
           const msg = JSON.parse(event.data);
+          const msgLeague = msg.league || "nhl";
+          if (msgLeague !== leagueRef.current) return;
           if (msg.type === "schedule_update" && msg.games) {
             if (msg.date === dateRef.current && onScheduleUpdateRef.current) {
               onScheduleUpdateRef.current(msg.games);
@@ -235,10 +243,10 @@ export function useLiveSync({
     };
   }, [connect]);
 
-  // Send subscription update when date or subscribed gameIds change
+  // Send subscription update when league, date, or subscribed gameIds change
   useEffect(() => {
-    sendSubscription(normalizedGameIds, date);
-  }, [normalizedGameIdsKey, date, sendSubscription, normalizedGameIds]);
+    sendSubscription(normalizedGameIds, date, league);
+  }, [normalizedGameIdsKey, date, league, sendSubscription, normalizedGameIds]);
 
   return {
     isConnected,

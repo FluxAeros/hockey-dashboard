@@ -80,8 +80,59 @@ export const PWHL_TEAM_SECONDARY_COLORS: Record<string, string> = {
 };
 
 export const WALTER_CUPS: Record<string, number[]> = {
-  MIN: [2024, 2025, 2026],
+  MIN: [2024, 2025],
+  MTL: [2026],
 };
+
+export interface WalterCupStory {
+  year: number;
+  headline: string;
+  opponent: string;
+  series: string;
+  mvp?: string;
+  story: string;
+}
+
+export const WALTER_CUP_STORIES: Record<string, WalterCupStory> = {
+  "MIN-2024": {
+    year: 2024,
+    headline: "Inaugural Walter Cup Champions",
+    opponent: "Boston Fleet",
+    series: "3–2",
+    mvp: "Taylor Heise",
+    story:
+      "After rallying from an 0–2 semifinal deficit against Toronto, Minnesota shut out Boston 3–0 on the road in Game 5 to hoist the first-ever Walter Cup in PWHL history.",
+  },
+  "MIN-2025": {
+    year: 2025,
+    headline: "Back-to-Back in Overtime Drama",
+    opponent: "Ottawa Charge",
+    series: "3–1",
+    mvp: "Gwyneth Philips",
+    story:
+      "Every single game of the 2025 Walter Cup Final was decided by a 2–1 score, with three straight overtime winners propelling the Minnesota Frost to repeat as champions on home ice.",
+  },
+  "MTL-2026": {
+    year: 2026,
+    headline: "Victoire Bring the Walter Cup to Montréal",
+    opponent: "Western Conference Champion",
+    series: "Walter Cup Final",
+    story:
+      "Backed by electric crowds at Place Bell, Montréal captured its first Walter Cup championship in franchise history, snapping Minnesota's two-year reign.",
+  },
+};
+
+export function getWalterCupStory(teamAbbr: string, year: number, teamName: string): WalterCupStory {
+  return (
+    WALTER_CUP_STORIES[`${teamAbbr.toUpperCase()}-${year}`] || {
+      year,
+      headline: `${year} Walter Cup Champions`,
+      opponent: "PWHL Finalist",
+      series: "Walter Cup Final",
+      story: `${teamName} captured the ${year} Walter Cup championship.`,
+    }
+  );
+}
 
 export const PWHL_TEAM_DESCRIPTIONS: Record<string, string> = {
   BOS: "Founding PWHL franchise representing New England hockey tradition from Tsongas Center.",

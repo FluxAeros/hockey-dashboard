@@ -127,8 +127,58 @@ const RIVALRY_MAP: Record<string, RivalryInfo> = {
   },
 };
 
-export function getRivalry(awayAbbr?: string, homeAbbr?: string): RivalryInfo | null {
+import type { LeagueId } from "./leagues";
+
+const PWHL_RIVALRY_MAP: Record<string, RivalryInfo> = {
+  "MTL-TOR": {
+    name: "Victoire vs. Sceptres",
+    shortLabel: "Canadian Classic",
+    blurb: "Record-breaking crowds and fierce Original Six PWHL rivalry between Montréal and Toronto.",
+  },
+  "BOS-MIN": {
+    name: "Fleet vs. Frost",
+    shortLabel: "Walter Cup Rematch",
+    blurb: "Inaugural 2024 Walter Cup Final rematch that went the full five games.",
+  },
+  "MIN-OTT": {
+    name: "Frost vs. Charge",
+    shortLabel: "Walter Cup Rematch",
+    blurb: "Hard-fought 2025 Walter Cup Final rivals who battled through multiple overtime thrillers.",
+  },
+  "OTT-TOR": {
+    name: "Battle of Ontario",
+    shortLabel: "Battle of Ontario",
+    blurb: "Electric provincial clash between Ottawa and Toronto.",
+  },
+  "BOS-MTL": {
+    name: "Fleet vs. Victoire",
+    shortLabel: "Eastern Rivalry",
+    blurb: "Physical Founding Six showdown born from their 2024 playoff semifinal sweep.",
+  },
+  "BOS-NY": {
+    name: "Fleet vs. Sirens",
+    shortLabel: "Northeast Rivalry",
+    blurb: "East Coast Founding Six rivals battling along the I-95 corridor.",
+  },
+  "SEA-VAN": {
+    name: "Cascadia Clash",
+    shortLabel: "Cascadia Clash",
+    blurb: "Pacific Northwest border rivalry between Seattle Torrent and Vancouver Goldeneyes.",
+  },
+  "HAM-TOR": {
+    name: "Golden Horseshoe Derby",
+    shortLabel: "Ontario Derby",
+    blurb: "QEW highway rivalry between Hamilton Havoc and Toronto Sceptres.",
+  },
+  "DET-MIN": {
+    name: "Clutch vs. Frost",
+    shortLabel: "Midwest Rivalry",
+    blurb: "Western Conference showdown between Hockeytown and the State of Hockey.",
+  },
+};
+
+export function getRivalry(awayAbbr?: string, homeAbbr?: string, league: LeagueId = "nhl"): RivalryInfo | null {
   if (!awayAbbr || !homeAbbr) return null;
   const pair = [awayAbbr.toUpperCase(), homeAbbr.toUpperCase()].sort().join("-");
-  return RIVALRY_MAP[pair] ?? null;
+  return (league === "pwhl" ? PWHL_RIVALRY_MAP : RIVALRY_MAP)[pair] ?? null;
 }
