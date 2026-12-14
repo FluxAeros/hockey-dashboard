@@ -5,6 +5,7 @@ interface NewsFeedCardProps {
   articles: NewsArticleItem[];
   title?: string;
   emptyMessage?: string;
+  loading?: boolean;
   headerAction?: React.ReactNode;
 }
 
@@ -25,6 +26,7 @@ export function NewsFeedCard({
   articles,
   title = "Latest Hockey News",
   emptyMessage = "No recent headlines available right now.",
+  loading = false,
   headerAction,
 }: NewsFeedCardProps) {
   return (
@@ -37,7 +39,9 @@ export function NewsFeedCard({
         {headerAction}
       </div>
 
-      {articles.length === 0 ? (
+      {loading && articles.length === 0 ? (
+        <div className="news-empty">Loading latest headlines…</div>
+      ) : articles.length === 0 ? (
         <div className="news-empty">{emptyMessage}</div>
       ) : (
         <div className="news-list">

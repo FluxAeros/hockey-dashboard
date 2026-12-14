@@ -267,7 +267,7 @@ export default function Standings() {
       // Trend history loads separately so the table never waits on it
       (async () => {
         try {
-          const res = await fetch(`${API_BASE}/standings/history?weeks=12`);
+          const res = await fetch(`${API_BASE}${config.apiPrefix}/standings/history?weeks=12`);
           if (!res.ok) throw new Error("history");
           const data = (await res.json()) as StandingsHistoryResponse;
           if (!cancelled) setHistory(data);
@@ -298,6 +298,22 @@ export default function Standings() {
 
   const status = useMemo(() => {
     const out: Record<string, PlayoffStatus> = {};
+    if (!config.hasDivisions) {
+      const cutoff = config.playoffCutoffPerConference;
+      standings.forEach((t) => {
+        const abbr = abbrOf(t);
+        if (t.conferenceSequence <= cutoff) {
+          out[abbr] = { type: "div", desc: `${t.conferenceName} #${t.conferenceSequence} · playoff spot` };
+        } else {
+          const backSpots = t.conferenceSequence - cutoff;
+          out[abbr] = {
+            type: "out",
+            desc: `Outside the playoffs · ${backSpots} spot${backSpots === 1 ? "" : "s"} back`,
+          };
+        }
+      });
+      return out;
+    }
     standings.forEach((t) => {
       const abbr = abbrOf(t);
       if (t.divisionSequence <= 3) {
@@ -311,7 +327,7 @@ export default function Standings() {
       }
     });
     return out;
-  }, [standings, currentWc]);
+  }, [standings, currentWc, config.hasDivisions, config.playoffCutoffPerConference]);
 
   const conferenceOf = useMemo(() => {
     const m: Record<string, string> = {};
@@ -399,27 +415,44 @@ export default function Standings() {
       return [
         {
           id: "league",
-          sections: [{ id: "league-all", title: "League Standings", subtitle: "All 32 teams", teams: standings, rankKey: "lg", rankMax: 32 }],
+          sections: [
+            {
+              id: "league-all",
+              title: "League Standings",
+              subtitle: `All ${standings.length} teams`,
+              teams: standings,
+              rankKey: "lg",
+              rankMax: Math.max(standings.length, config.playoffCutoffLeague),
+              cutoff: isPwhl ? config.playoffCutoffLeague : undefined,
+              cutoffLabel: isPwhl ? "Playoff line" : undefined,
+            },
+          ],
         },
       ];
     }
 
     if (viewMode === "conference") {
+      const confCutoff = config.playoffCutoffPerConference;
       return [
         {
           id: "conf",
           twoCol: true,
-          sections: CONFERENCE_ORDER.map((conf) => ({
-            id: `conf-${conf}`,
-            title: `${conf} Conference`,
-            subtitle: "8 teams per conference make the playoffs",
-            teams: standings.filter((t) => t.conferenceName === conf),
-            rankKey: "conf" as RankKey,
-            rankMax: 16,
-            cutoff: 8,
-            cutoffLabel: "Playoff line",
-            cutoffHint: "Top 8 by points shown above · badges show exact berths",
-          })),
+          sections: CONFERENCE_ORDER.map((conf) => {
+            const confTeams = standings.filter((t) => t.conferenceName === conf);
+            return {
+              id: `conf-${conf}`,
+              title: `${conf} Conference`,
+              subtitle: `${confCutoff} teams per conference make the playoffs`,
+              teams: confTeams,
+              rankKey: "conf" as RankKey,
+              rankMax: Math.max(confCutoff, confTeams.length),
+              cutoff: confCutoff,
+              cutoffLabel: "Playoff line",
+              cutoffHint: isPwhl
+                ? `Top ${confCutoff} per conference qualify for the ${config.trophyName} Playoffs`
+                : `Top ${confCutoff} by points shown above · badges show exact berths`,
+            };
+          }),
         },
       ];
     }
@@ -480,7 +513,7 @@ export default function Standings() {
         }),
       },
     ];
-  }, [standings, viewMode]);
+  }, [standings, viewMode, config.playoffCutoffPerConference, config.playoffCutoffLeague, config.trophyName, isPwhl]);
 
   const allSectionIds = useMemo(() => groups.flatMap((g) => g.sections.map((s) => s.id)), [groups]);
   const allCollapsed = allSectionIds.length > 0 && allSectionIds.every((id) => collapsed.has(id));
@@ -705,7 +738,7 @@ export default function Standings() {
               {
                 abbr,
                 name: team.teamName?.default,
-                color: getReadableTeamColor(abbr),
+                color: getReadableTeamColor(abbr, league),
                 values: history.dates.map((_, i) => historyValue(abbr, i, "points", section.rankKey)),
               },
             ]
@@ -893,11 +926,13 @@ export default function Standings() {
       <div className="st-toolbar">
         <div className="st-legend">
           <span className="st-legend-item">
-            <span className="st-rank sm st-rank-div">1</span> Division spot
+            <span className="st-rank sm st-rank-div">1</span> {config.hasDivisions ? "Division spot" : "Playoff spot"}
           </span>
-          <span className="st-legend-item">
-            <span className="st-rank sm st-rank-wc">1</span> Wild Card
-          </span>
+          {config.hasWildCard && (
+            <span className="st-legend-item">
+              <span className="st-rank sm st-rank-wc">1</span> Wild Card
+            </span>
+          )}
           <span className="st-legend-item">
             <span className="st-rank sm st-rank-out">1</span> Outside
           </span>

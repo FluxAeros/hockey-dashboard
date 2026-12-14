@@ -9,7 +9,8 @@ import type {
   MatchupsResponse,
   TeamRankingEntry,
 } from "../types";
-import { TEAM_COLORS, getReadableTeamColor, formatLocalDateString } from "../utils/helpers";
+import { getTeamColor, getReadableTeamColor, formatLocalDateString } from "../utils/helpers";
+import { useLeague } from "../context/LeagueContext";
 import { MatchupBoard } from "./MatchupBoard";
 import "./GameInsightsPanel.css";
 
@@ -88,16 +89,17 @@ export function GameInsightsPanel({
   lifetimeMatchup,
   matchups,
 }: GameInsightsPanelProps) {
+  const { league, isPwhl } = useLeague();
   const stateUpper = (gameState || "").toUpperCase();
   const isPreGame = !["LIVE", "CRIT", "FINAL", "OFF", "OVER"].includes(stateUpper);
 
   const [activeTab, setActiveTab] = useState<InsightTab>(() => (isPreGame ? "series" : "stats"));
   const [linescoreMode, setLinescoreMode] = useState<"goals" | "sog">("goals");
 
-  const awayColor = TEAM_COLORS[awayTeamAbbr] || "#0284c7";
-  const homeColor = TEAM_COLORS[homeTeamAbbr] || "#0284c7";
-  const awayText = getReadableTeamColor(awayTeamAbbr);
-  const homeText = getReadableTeamColor(homeTeamAbbr);
+  const awayColor = getTeamColor(awayTeamAbbr, league);
+  const homeColor = getTeamColor(homeTeamAbbr, league);
+  const awayText = getReadableTeamColor(awayTeamAbbr, league);
+  const homeText = getReadableTeamColor(homeTeamAbbr, league);
 
   const statRows = useMemo(() => {
     if (!insights?.teamStats) return [];
@@ -171,7 +173,9 @@ export function GameInsightsPanel({
 
   const renderRankChip = (rank?: number) => {
     if (!rank) return null;
-    const tier = rank <= 8 ? "top" : rank >= 25 ? "bot" : "mid";
+    const topCut = isPwhl ? 4 : 8;
+    const botCut = isPwhl ? 9 : 25;
+    const tier = rank <= topCut ? "top" : rank >= botCut ? "bot" : "mid";
     return <span className={`gi-rank-chip ${tier}`}>#{rank}</span>;
   };
 
@@ -185,7 +189,7 @@ export function GameInsightsPanel({
           </div>
           <div className="gi-stars-grid">
             {insights.threeStars.map((st) => {
-              const tColor = getReadableTeamColor(st.teamAbbr);
+              const tColor = getReadableTeamColor(st.teamAbbr, league);
               const statLine =
                 st.position === "G"
                   ? `${st.savePctg != null ? st.savePctg.toFixed(3).replace(/^0/, "") + " SV%" : ""}`
@@ -407,7 +411,7 @@ export function GameInsightsPanel({
                     {formatPeriodLabel(per.period ?? idx + 1, per.periodType ?? "REG")} Period
                   </div>
                   {per.goals.map((g, gi) => {
-                    const gColor = getReadableTeamColor(g.teamAbbr);
+                    const gColor = getReadableTeamColor(g.teamAbbr, league);
                     const str = (g.strength || "").toUpperCase();
                     return (
                       <div key={gi} className="gi-goal-row">
@@ -540,7 +544,7 @@ export function GameInsightsPanel({
                 <div className="gi-h2h-box">
                   <div className="gi-series-head">
                     <span className="gi-section-kicker">
-                      <History size={13} /> 10-Season Head-to-Head ({lifetimeMatchup.seasonsSpan})
+                      <History size={13} /> {isPwhl ? "All-Time PWHL Head-to-Head" : "10-Season Head-to-Head"} ({lifetimeMatchup.seasonsSpan})
                     </span>
                     <span className="gi-h2h-meta">
                       {lifetimeMatchup.totalGames} GP

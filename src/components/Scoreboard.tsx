@@ -186,7 +186,7 @@ export function Scoreboard({
     (activePowerPlay?.misconducts && activePowerPlay.misconducts.length > 0)
   );
 
-  const rivalry = getRivalry(awayTeamAbbr, homeTeamAbbr);
+  const rivalry = getRivalry(awayTeamAbbr, homeTeamAbbr, league);
 
   return (
     <div className="scoreboard-container">

@@ -35,6 +35,7 @@ import { API_BASE } from "../utils/api";
 import { useLiveSync, type GameLivePayload } from "../hooks/useLiveSync";
 import { useAuth } from "../context/AuthContext";
 import { useLeague } from "../context/LeagueContext";
+import { parseFavoriteKey } from "../utils/leagues";
 import { notifyFeedEvent } from "../utils/pushNotifications";
 
 const REFRESH_INTERVAL = 4000;
@@ -139,9 +140,19 @@ export default function Dashboard() {
   const [lifetimeMatchup, setLifetimeMatchup] = useState<LifetimeMatchup | null>(null);
   const [gameInjuries, setGameInjuries] = useState<{ away: InjuryItem[]; home: InjuryItem[] }>({ away: [], home: [] });
   const [newsArticles, setNewsArticles] = useState<NewsArticleItem[]>([]);
+  const [newsLoading, setNewsLoading] = useState<boolean>(false);
   const [newsFilterFavs, setNewsFilterFavs] = useState<boolean>(false);
   const [testPenaltyPreview, setTestPenaltyPreview] = useState(false);
   const [officialScore, setOfficialScore] = useState<{ homeGoals: number, awayGoals: number, homeShots: number, awayShots: number } | null>(null);
+
+  const leagueFavorites = useMemo(
+    () =>
+      favorites
+        .map(parseFavoriteKey)
+        .filter((f) => f.league === league)
+        .map((f) => f.abbrev),
+    [favorites, league]
+  );
 
   useEffect(() => {
     if (!config.hasTeamRankings) {
@@ -149,7 +160,8 @@ export default function Dashboard() {
       return;
     }
     let cancelled = false;
-    fetch(`${API_BASE}/team-rankings`)
+    setTeamRankings({});
+    fetch(`${API_BASE}${config.apiPrefix}/team-rankings`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!cancelled && d?.rankings) setTeamRankings(d.rankings);
@@ -158,32 +170,63 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [config.hasTeamRankings]);
+  }, [config.hasTeamRankings, config.apiPrefix]);
 
-  // Load league or followed-team news for the slate view
+  // Load league or followed-team news for the slate view (with retry on cold start / RSS refresh)
+  const leagueFavsKey = leagueFavorites.join(",");
   useEffect(() => {
     if (!config.hasNews) {
       setNewsArticles([]);
+      setNewsLoading(false);
       return;
     }
     let cancelled = false;
-    const nhlFavs = favorites.filter((f) => !f.startsWith("PWHL:"));
-    const qs = newsFilterFavs && nhlFavs.length > 0 ? `?teams=${nhlFavs.join(",")}&limit=6` : "?limit=6";
-    fetch(`${API_BASE}/news${qs}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!cancelled && Array.isArray(d?.articles)) setNewsArticles(d.articles);
-      })
-      .catch(() => {});
+    setNewsArticles([]);
+    setNewsLoading(true);
+    const filteringByFavs = newsFilterFavs && leagueFavorites.length > 0;
+    const qs = filteringByFavs ? `?teams=${leagueFavsKey}&limit=6` : "?limit=6";
+
+    const loadNews = async () => {
+      const maxAttempts = 4;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (cancelled) return;
+        try {
+          const res = await fetch(`${API_BASE}${config.apiPrefix}/news${qs}`);
+          if (res.ok) {
+            const d = await res.json();
+            // Guard against cross-league contamination
+            if (d?.league && d.league !== league) continue;
+            const list = Array.isArray(d?.articles) ? d.articles : [];
+            if (cancelled) return;
+            // If league-wide news came back empty on cold startup, retry once RSS finishes populating
+            if (list.length > 0 || filteringByFavs || attempt === maxAttempts - 1) {
+              setNewsArticles(list);
+              setNewsLoading(false);
+              return;
+            }
+          }
+        } catch {
+          // retry below
+        }
+        if (attempt < maxAttempts - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+        }
+      }
+      if (!cancelled) {
+        setNewsArticles([]);
+        setNewsLoading(false);
+      }
+    };
+
+    loadNews();
     return () => {
       cancelled = true;
     };
-  }, [newsFilterFavs, favorites, config.hasNews]);
+  }, [newsFilterFavs, leagueFavsKey, config.hasNews, config.apiPrefix, league]);
 
-  // Load 10-season H2H & injury reports whenever a game matchup is active
+  // Load multi-season H2H & injury reports whenever a game matchup is active
   useEffect(() => {
     if (
-      !config.hasInjuries ||
       !selectedGame ||
       !awayTeamAbbr ||
       !homeTeamAbbr ||
@@ -195,29 +238,37 @@ export default function Dashboard() {
       return;
     }
     let cancelled = false;
-    fetch(`${API_BASE}/matchup/lifetime/${awayTeamAbbr}/${homeTeamAbbr}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: LifetimeMatchup | null) => {
-        if (!cancelled && d?.teams) setLifetimeMatchup(d);
-      })
-      .catch(() => {});
+    if (config.hasLifetimeMatchup) {
+      fetch(`${API_BASE}${config.apiPrefix}/matchup/lifetime/${awayTeamAbbr}/${homeTeamAbbr}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: LifetimeMatchup | null) => {
+          if (!cancelled && d?.teams) setLifetimeMatchup(d);
+        })
+        .catch(() => {});
+    } else {
+      setLifetimeMatchup(null);
+    }
 
-    Promise.all([
-      fetch(`${API_BASE}/injuries?team=${awayTeamAbbr}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetch(`${API_BASE}/injuries?team=${homeTeamAbbr}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    ]).then(([awayRes, homeRes]) => {
-      if (!cancelled) {
-        setGameInjuries({
-          away: Array.isArray(awayRes?.injuries) ? awayRes.injuries : [],
-          home: Array.isArray(homeRes?.injuries) ? homeRes.injuries : [],
-        });
-      }
-    });
+    if (config.hasInjuries) {
+      Promise.all([
+        fetch(`${API_BASE}/injuries?team=${awayTeamAbbr}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`${API_BASE}/injuries?team=${homeTeamAbbr}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]).then(([awayRes, homeRes]) => {
+        if (!cancelled) {
+          setGameInjuries({
+            away: Array.isArray(awayRes?.injuries) ? awayRes.injuries : [],
+            home: Array.isArray(homeRes?.injuries) ? homeRes.injuries : [],
+          });
+        }
+      });
+    } else {
+      setGameInjuries({ away: [], home: [] });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [selectedGame?.id, awayTeamAbbr, homeTeamAbbr, config.hasInjuries]);
+  }, [selectedGame?.id, awayTeamAbbr, homeTeamAbbr, config.hasInjuries, config.hasLifetimeMatchup, config.apiPrefix]);
 
   // Goal celebration state
   const [goalCelebration, setGoalCelebration] = useState<{ visible: boolean; teamAbbr: string; teamName: string } | null>(null);
@@ -601,6 +652,7 @@ export default function Dashboard() {
   }, [redZoneMode, pinnedGamesForDate, scheduleGames, favorites]);
 
   const { isConnected } = useLiveSync({
+    league,
     date: selectedDate,
     gameId: !redZoneMode ? (selectedGame?.id ?? null) : null,
     gameIds: subscribedLiveIds,
@@ -661,7 +713,7 @@ export default function Dashboard() {
   useEffect(() => {
     if (isConnected) {
       stopPolling();
-      if (scheduleError === "Could not load schedule from NHL API.") {
+      if (scheduleError?.startsWith("Could not load schedule")) {
         fetchSchedule(selectedDate);
       }
     }
@@ -669,7 +721,7 @@ export default function Dashboard() {
 
   // Background fallback schedule polling if WebSocket is offline or if schedule failed to load
   useEffect(() => {
-    const hasApiError = scheduleError === "Could not load schedule from NHL API.";
+    const hasApiError = Boolean(scheduleError?.startsWith("Could not load schedule"));
     if (isConnected && !hasApiError) return;
     const timer = setInterval(() => {
       fetchSchedule(selectedDate);
@@ -688,7 +740,7 @@ export default function Dashboard() {
 
       // 2. Fetch matchups & game insights asynchronously in background without blocking win probability
       if (config.hasMatchups) {
-        fetch(`${API_BASE}/matchups/${gid}`, { cache: "no-store" })
+        fetch(`${API_BASE}${config.apiPrefix}/matchups/${gid}`, { cache: "no-store" })
           .then(res => res.ok ? res.json() : null)
           .then(matchData => {
             if (matchData && matchData.team1 && matchData.team2) {
@@ -696,8 +748,10 @@ export default function Dashboard() {
             }
           })
           .catch(err => console.warn("Failed to load matchups in background", err));
+      }
 
-        fetch(`${API_BASE}/game/${gid}/insights`, { cache: "no-store" })
+      if (config.hasGameInsights) {
+        fetch(`${API_BASE}${config.apiPrefix}/game/${gid}/insights`, { cache: "no-store" })
           .then(res => res.ok ? res.json() : null)
           .then((insData: GameInsights | null) => {
             if (insData && String(insData.gameId) === String(gid)) {
@@ -887,7 +941,7 @@ export default function Dashboard() {
       setStatusMsg("Cannot reach FastAPI server at localhost:8000. Is it running?");
       return false;
     }
-  }, []);
+  }, [config.apiPrefix, config.hasMatchups, config.hasGameInsights, isPwhl]);
 
   const startPolling = useCallback((game: NHLGame) => {
     stopPolling();
@@ -1343,10 +1397,11 @@ export default function Dashboard() {
         <div className="dashboard-news-section">
           <NewsFeedCard
             articles={newsArticles}
-            title={newsFilterFavs && favorites.length > 0 ? "My Teams Headlines" : "Latest NHL Headlines"}
-            emptyMessage="No headlines loaded yet — make sure hockeyengine has been restarted to enable /news."
+            loading={newsLoading}
+            title={newsFilterFavs && leagueFavorites.length > 0 ? "My Teams Headlines" : `Latest ${config.name} Headlines`}
+            emptyMessage={`No recent ${config.name} headlines found right now.`}
             headerAction={
-              favorites.length > 0 ? (
+              leagueFavorites.length > 0 ? (
                 <div className="gi-mini-seg">
                   <button
                     type="button"

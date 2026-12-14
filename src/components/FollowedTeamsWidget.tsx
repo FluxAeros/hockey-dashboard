@@ -5,7 +5,9 @@ import { useNavigate } from "react-router-dom";
 import { Star, Flame, Trophy, Calendar, Sparkles, ChevronDown, MoveHorizontal } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { NHL_TEAMS_METADATA } from "../utils/nhlDivisions";
-import { formatLocalDateString, isGameActiveLive, shiftDate, todayDateString, getReadableTeamColor } from "../utils/helpers";
+import { PWHL_TEAM_BY_ABBREV } from "../utils/pwhlTeamsData";
+import { parseFavoriteKey } from "../utils/leagues";
+import { formatLocalDateString, isGameActiveLive, shiftDate, todayDateString, getReadableTeamColor, getTeamLogoUrl } from "../utils/helpers";
 import { API_BASE } from "../utils/api";
 import type { StandingItem } from "../types";
 
@@ -25,8 +27,12 @@ const FOLLOWED_HUB_STORAGE_KEY = "chelstatz_followed_hub_expanded";
 
 export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: FollowedTeamsWidgetProps) {
   const { user, favorites, toggleFavorite, openAuthModal } = useAuth();
-  const { isPwhl } = useLeague();
-  const nhlFavorites = favorites.filter((f) => !f.startsWith("PWHL:"));
+  const { league, config, isPwhl, leaguePath } = useLeague();
+  const leagueFavorites = favorites
+    .map(parseFavoriteKey)
+    .filter((f) => f.league === league)
+    .map((f) => f.abbrev);
+  const leagueFavsKey = leagueFavorites.join(",");
   const navigate = useNavigate();
   const [feedData, setFeedData] = useState<TailoredFeedData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -55,32 +61,41 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
   }, [isCollapsed]);
 
   const fetchFeed = useCallback(async () => {
-    if (isPwhl || nhlFavorites.length === 0) {
-      setFeedData(null);
+    const activeFavs = leagueFavsKey ? leagueFavsKey.split(",") : [];
+    setFeedData(null);
+    if (activeFavs.length === 0) {
       return;
     }
     setLoading(true);
     try {
       const token = localStorage.getItem("chelstatz_jwt_token");
       if (token) {
-        const res = await fetch(`${API_BASE}/user/tailored-feed`, {
+        const res = await fetch(`${API_BASE}/user/tailored-feed?league=${league}`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         if (res.ok) {
           const data = await res.json();
-          setFeedData(data);
-          return;
+          // Only accept backend tailored-feed if it matches the requested league
+          // (protects against stale/unrestarted backends that ignore ?league=pwhl)
+          if (data?.league === league || (!isPwhl && !data?.league)) {
+            setFeedData(data);
+            return;
+          }
         }
       }
 
-      const pastWeekDate = shiftDate(todayDateString(), -7);
+      const todayStr = todayDateString();
+      const pastWeekDate = shiftDate(todayStr, -7);
+      const curSchedUrl = isPwhl
+        ? `${API_BASE}/pwhl/schedule/${todayStr}`
+        : `${API_BASE}/schedule-week/now`;
       const [standingsRes, scheduleRes, pastScheduleRes] = await Promise.all([
-        fetch(`${API_BASE}/standings/now`),
-        fetch(`${API_BASE}/schedule-week/now`),
-        fetch(`${API_BASE}/schedule/${pastWeekDate}`)
+        fetch(`${API_BASE}${config.apiPrefix}/standings/now`),
+        fetch(curSchedUrl),
+        fetch(`${API_BASE}${config.apiPrefix}/schedule/${pastWeekDate}`)
       ]);
 
-      const favSet = new Set(favorites);
+      const favSet = new Set(activeFavs);
       let favStandings: StandingItem[] = [];
       const upcoming: any[] = [];
       const recent: any[] = [];
@@ -124,7 +139,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
       upcoming.sort((a, b) => (a.gameDate || "").localeCompare(b.gameDate || "") || (a.startTimeUTC || "").localeCompare(b.startTimeUTC || ""));
 
       setFeedData({
-        favorites,
+        favorites: activeFavs,
         upcomingGames: upcoming.slice(0, 6),
         recentGames: recent.slice(0, 6),
         standings: favStandings
@@ -134,15 +149,13 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
     } finally {
       setLoading(false);
     }
-  }, [favorites]);
+  }, [leagueFavsKey, league, isPwhl, config.apiPrefix]);
 
   useEffect(() => {
     fetchFeed();
   }, [fetchFeed]);
 
-  if (isPwhl) return null;
-
-  if (nhlFavorites.length === 0) {
+  if (leagueFavorites.length === 0) {
     if (isGameSelected) return null; // Don't show empty promo if user is actively watching a game
 
     return (
@@ -152,14 +165,14 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
             <Sparkles size={24} className="text-accent" />
           </div>
           <div>
-            <h3 className="text-base font-semibold text-primary">Customize Your Hockey Hub</h3>
+            <h3 className="text-base font-semibold text-primary">Customize Your {config.name} Hub</h3>
             <p className="text-sm text-secondary">
-              Pick your favorite NHL teams to unlock a personalized live tracker, upcoming match alerts, and xG momentum stats.
+              Pick your favorite {config.name} teams to unlock a personalized live tracker, upcoming match alerts, and xG momentum stats.
             </p>
           </div>
         </div>
         <div className="followed-hub-empty-actions">
-          <button className="btn-secondary text-sm" onClick={() => navigate("/teams", { state: { fromAddFollowed: true } })}>
+          <button className="btn-secondary text-sm" onClick={() => navigate(leaguePath("/teams"), { state: { fromAddFollowed: true } })}>
             Browse Teams
           </button>
           {!user && (
@@ -178,19 +191,21 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
         <div className="followed-hub-title-group" onClick={handleToggleCollapse} role="button" tabIndex={0}>
           <Star className="text-amber fill-amber" size={18} />
           <h2 className="followed-hub-title">
-            {user ? `${user.username}'s Teams` : "Your Followed Teams"}
+            {user ? `${user.username}'s ${config.name} Teams` : `Your Followed ${config.name} Teams`}
           </h2>
-          <span className="badge-count">{favorites.length}</span>
+          <span className="badge-count">{leagueFavorites.length}</span>
         </div>
 
         <div className="followed-hub-chips-wrapper">
           <div className="followed-hub-chips">
-            {favorites.map((abbr) => {
-              const meta = NHL_TEAMS_METADATA[abbr];
+            {leagueFavorites.map((abbr) => {
+              const teamName = isPwhl
+                ? PWHL_TEAM_BY_ABBREV[abbr]?.teamName || abbr
+                : NHL_TEAMS_METADATA[abbr]?.name || abbr;
               return (
-                <span key={abbr} className="followed-chip" title={meta?.name || abbr}>
+                <span key={`${league}-${abbr}`} className="followed-chip" title={teamName}>
                   <img
-                    src={`https://assets.nhle.com/logos/nhl/svg/${abbr}_light.svg`}
+                    src={getTeamLogoUrl(abbr, league)}
                     alt={abbr}
                     className="followed-chip-logo"
                     onError={(e) => {
@@ -202,7 +217,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                     className="chip-remove"
                     onClick={(e) => {
                       e.stopPropagation();
-                      toggleFavorite(abbr);
+                      toggleFavorite(abbr, league);
                     }}
                     title={`Unfollow ${abbr}`}
                   >
@@ -211,7 +226,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                 </span>
               );
             })}
-            <button className="add-team-chip" onClick={() => navigate("/teams", { state: { fromAddFollowed: true } })}>
+            <button className="add-team-chip" onClick={() => navigate(leaguePath("/teams"), { state: { fromAddFollowed: true } })}>
               + Add Team
             </button>
           </div>
@@ -272,14 +287,14 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                               if (onSelectGame) {
                                 onSelectGame(game, game.gameDate);
                               } else {
-                                navigate("/", { state: { selectedGame: game, selectedDate: game.gameDate } });
+                                navigate(leaguePath(""), { state: { selectedGame: game, selectedDate: game.gameDate } });
                               }
                             }}
                           >
                             <div className="followed-game-teams">
                               <div className="followed-team-row">
                                 <img
-                                  src={`https://assets.nhle.com/logos/nhl/svg/${game.awayTeam?.abbrev}_light.svg`}
+                                  src={getTeamLogoUrl(game.awayTeam?.abbrev, league, game.awayTeam?.logo)}
                                   alt={game.awayTeam?.abbrev}
                                   className="followed-game-team-logo"
                                 />
@@ -288,7 +303,7 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                               <span className="followed-game-at">@</span>
                               <div className="followed-team-row">
                                 <img
-                                  src={`https://assets.nhle.com/logos/nhl/svg/${game.homeTeam?.abbrev}_light.svg`}
+                                  src={getTeamLogoUrl(game.homeTeam?.abbrev, league, game.homeTeam?.logo)}
                                   alt={game.homeTeam?.abbrev}
                                   className="followed-game-team-logo"
                                 />
@@ -326,8 +341,8 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                       feedData.recentGames.map((game) => {
                         const awayAbbr = game.awayTeam?.abbrev;
                         const homeAbbr = game.homeTeam?.abbrev;
-                        const awayFav = favorites.includes(awayAbbr);
-                        const homeFav = favorites.includes(homeAbbr);
+                        const awayFav = leagueFavorites.includes(awayAbbr);
+                        const homeFav = leagueFavorites.includes(homeAbbr);
                         const homeScore = game.homeTeam?.score ?? 0;
                         const awayScore = game.awayTeam?.score ?? 0;
                         const awayWon = awayScore > homeScore;
@@ -346,21 +361,21 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                               if (onSelectGame) {
                                 onSelectGame(game, game.gameDate);
                               } else {
-                                navigate("/", { state: { selectedGame: game, selectedDate: game.gameDate } });
+                                navigate(leaguePath(""), { state: { selectedGame: game, selectedDate: game.gameDate } });
                               }
                             }}
                           >
                             <div className="followed-result-matchup">
                               <div className={`followed-result-team ${awayWon ? "winner" : "loser"} ${awayFav ? "is-fav" : ""}`}>
                                 <img
-                                  src={`https://assets.nhle.com/logos/nhl/svg/${awayAbbr}_light.svg`}
+                                  src={getTeamLogoUrl(awayAbbr, league, game.awayTeam?.logo)}
                                   alt={awayAbbr}
                                   className="followed-result-logo"
                                 />
                                 <span className="followed-result-abbr">{awayAbbr}</span>
                                 <span
                                   className="followed-result-score"
-                                  style={awayWon ? { color: getReadableTeamColor(awayAbbr) } : undefined}
+                                  style={awayWon ? { color: getReadableTeamColor(awayAbbr, league) } : undefined}
                                 >
                                   {awayScore}
                                 </span>
@@ -369,13 +384,13 @@ export function FollowedTeamsWidget({ onSelectGame, isGameSelected = false }: Fo
                               <div className={`followed-result-team ${homeWon ? "winner" : "loser"} ${homeFav ? "is-fav" : ""}`}>
                                 <span
                                   className="followed-result-score"
-                                  style={homeWon ? { color: getReadableTeamColor(homeAbbr) } : undefined}
+                                  style={homeWon ? { color: getReadableTeamColor(homeAbbr, league) } : undefined}
                                 >
                                   {homeScore}
                                 </span>
                                 <span className="followed-result-abbr">{homeAbbr}</span>
                                 <img
-                                  src={`https://assets.nhle.com/logos/nhl/svg/${homeAbbr}_light.svg`}
+                                  src={getTeamLogoUrl(homeAbbr, league, game.homeTeam?.logo)}
                                   alt={homeAbbr}
                                   className="followed-result-logo"
                                 />

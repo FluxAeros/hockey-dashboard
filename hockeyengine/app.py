@@ -128,7 +128,7 @@ class LiveSyncManager:
     async def connect(self, websocket: WebSocket):
         await websocket.accept()
         self.active_connections.add(websocket)
-        self.client_subscriptions[websocket] = {"game_ids": set(), "date": None}
+        self.client_subscriptions[websocket] = {"game_ids": set(), "date": None, "league": "nhl"}
         self.send_locks[websocket] = asyncio.Lock()
 
     def disconnect(self, websocket: WebSocket):
@@ -136,16 +136,16 @@ class LiveSyncManager:
         self.send_locks.pop(websocket, None)
         sub = self.client_subscriptions.pop(websocket, None)
         if sub:
-            for gid in sub.get("game_ids", set()):
-                if gid in self.game_subscribers:
-                    self.game_subscribers[gid].discard(websocket)
-                    if not self.game_subscribers[gid]:
-                        del self.game_subscribers[gid]
-            dt = sub.get("date")
-            if dt and dt in self.date_subscribers:
-                self.date_subscribers[dt].discard(websocket)
-                if not self.date_subscribers[dt]:
-                    del self.date_subscribers[dt]
+            for gkey in sub.get("game_ids", set()):
+                if gkey in self.game_subscribers:
+                    self.game_subscribers[gkey].discard(websocket)
+                    if not self.game_subscribers[gkey]:
+                        del self.game_subscribers[gkey]
+            dkey = sub.get("date")
+            if dkey and dkey in self.date_subscribers:
+                self.date_subscribers[dkey].discard(websocket)
+                if not self.date_subscribers[dkey]:
+                    del self.date_subscribers[dkey]
 
     async def _safe_send(self, websocket: WebSocket, message: dict):
         if websocket not in self.active_connections:
@@ -168,53 +168,75 @@ class LiveSyncManager:
         try:
             msg_type = data.get("type")
             if msg_type == "subscribe":
-                new_gids: Set[str] = set()
+                league = "pwhl" if str(data.get("league") or "nhl").lower() == "pwhl" else "nhl"
+                raw_gids: Set[str] = set()
                 if isinstance(data.get("gameIds"), list):
                     for g in data["gameIds"]:
                         if g is not None and str(g).strip():
-                            new_gids.add(str(g))
+                            raw_gids.add(str(g))
                 if data.get("gameId") is not None and str(data.get("gameId")).strip():
-                    new_gids.add(str(data.get("gameId")))
+                    raw_gids.add(str(data.get("gameId")))
 
-                new_date = str(data.get("date")) if data.get("date") else None
+                new_gkeys: Set[str] = {f"{league}:{gid}" for gid in raw_gids}
+                raw_date = str(data.get("date")) if data.get("date") else None
+                new_dkey = f"{league}:{raw_date}" if raw_date else None
+
                 sub = self.client_subscriptions.get(websocket, {})
-                old_gids: Set[str] = set(sub.get("game_ids", set()))
-                old_date = sub.get("date")
+                old_gkeys: Set[str] = set(sub.get("game_ids", set()))
+                old_dkey = sub.get("date")
 
-                for removed_gid in old_gids - new_gids:
-                    if removed_gid in self.game_subscribers:
-                        self.game_subscribers[removed_gid].discard(websocket)
-                        if not self.game_subscribers[removed_gid]:
-                            del self.game_subscribers[removed_gid]
+                for removed_gkey in old_gkeys - new_gkeys:
+                    if removed_gkey in self.game_subscribers:
+                        self.game_subscribers[removed_gkey].discard(websocket)
+                        if not self.game_subscribers[removed_gkey]:
+                            del self.game_subscribers[removed_gkey]
 
-                if old_date and old_date != new_date:
-                    self.date_subscribers[old_date].discard(websocket)
-                    if not self.date_subscribers[old_date]:
-                        del self.date_subscribers[old_date]
+                if old_dkey and old_dkey != new_dkey:
+                    self.date_subscribers[old_dkey].discard(websocket)
+                    if not self.date_subscribers[old_dkey]:
+                        del self.date_subscribers[old_dkey]
 
-                for gid in new_gids:
-                    self.game_subscribers[gid].add(websocket)
-                if new_date:
-                    self.date_subscribers[new_date].add(websocket)
+                for gkey in new_gkeys:
+                    self.game_subscribers[gkey].add(websocket)
+                if new_dkey:
+                    self.date_subscribers[new_dkey].add(websocket)
 
-                self.client_subscriptions[websocket] = {"game_ids": new_gids, "date": new_date}
-                print(f"[LiveSync] subscribe: date={new_date}, games={sorted(new_gids)}")
+                self.client_subscriptions[websocket] = {"game_ids": new_gkeys, "date": new_dkey, "league": league}
+                print(f"[LiveSync] subscribe: league={league} date={raw_date}, games={sorted(raw_gids)}")
 
                 # Immediate response with current cached schedule data if available, otherwise sync in background
-                if new_date:
-                    cached_schedule = cache.get(f"schedule_{new_date}")
-                    if cached_schedule and "games" in cached_schedule:
-                        await self._safe_send(websocket, {
-                            "type": "schedule_update",
-                            "date": new_date,
-                            "games": cached_schedule.get("games", [])
-                        })
+                if new_dkey and raw_date:
+                    if league == "pwhl":
+                        asyncio.create_task(self._sync_single_date(raw_date, league="pwhl"))
                     else:
-                        asyncio.create_task(self._sync_single_date(new_date))
+                        cached_schedule = cache.get(f"schedule_{raw_date}")
+                        if cached_schedule and "games" in cached_schedule:
+                            await self._safe_send(websocket, {
+                                "type": "schedule_update",
+                                "league": league,
+                                "date": raw_date,
+                                "games": cached_schedule.get("games", [])
+                            })
+                        else:
+                            asyncio.create_task(self._sync_single_date(raw_date, league="nhl"))
 
-                # For newly subscribed games, immediately push cached data if it includes playByPlay, then trigger fresh sync
-                added_gids = new_gids - old_gids if old_gids else new_gids
-                for gid in added_gids:
+                # For newly subscribed games, immediately push cached data if available, then trigger fresh sync
+                added_gkeys = new_gkeys - old_gkeys if old_gkeys else new_gkeys
+                for gkey in added_gkeys:
+                    lg, gid = gkey.split(":", 1)
+                    if lg == "pwhl":
+                        cached_pwhl = cache.get(f"pwhl:game:{gid}")
+                        if cached_pwhl:
+                            await self._safe_send(websocket, {
+                                "type": "game_update",
+                                "league": "pwhl",
+                                "gameId": gid,
+                                "data": cached_pwhl,
+                            })
+                        if gkey not in self._final_games or not cached_pwhl:
+                            asyncio.create_task(self._sync_single_game(gid, league="pwhl", force_broadcast=True))
+                        continue
+
                     cached_game = cache.get(f"xg_{gid}") or get_cached_game(f"xg_{gid}")
                     cached_box = cache.get(f"box_{gid}") or get_cached_game(f"box_{gid}")
                     active_clock = (cached_box.get("clock") if cached_box else None) or (cached_game.get("clock") if cached_game else None)
@@ -223,6 +245,7 @@ class LiveSyncManager:
                     if has_cached_pbp:
                         await self._safe_send(websocket, {
                             "type": "game_update",
+                            "league": "nhl",
                             "gameId": gid,
                             "data": {
                                 "shots": cached_game.get("shots", []),
@@ -236,22 +259,26 @@ class LiveSyncManager:
                                 "boxscore": cached_box or {}
                             }
                         })
-                    if gid not in self._final_games or not has_cached_pbp:
-                        asyncio.create_task(self._sync_single_game(gid, force_broadcast=True))
+                    if gkey not in self._final_games or not has_cached_pbp:
+                        asyncio.create_task(self._sync_single_game(gid, league="nhl", force_broadcast=True))
             elif msg_type == "ping":
                 await self._safe_send(websocket, {"type": "pong"})
         except Exception as e:
             print(f"Error in handle_client_message: {e}")
 
-    async def _sync_single_date(self, date: str):
+    async def _sync_single_date(self, date: str, league: str = "nhl"):
         try:
-            sched = await fetch_schedule_with_scores(str(date), force_fresh=False)
+            if league == "pwhl":
+                sched = await pwhl_provider.get_pwhl_schedule_for_date(get_http_client(), str(date))
+            else:
+                sched = await fetch_schedule_with_scores(str(date), force_fresh=False)
             if sched and "games" in sched:
                 await self.broadcast_to_date(str(date), {
                     "type": "schedule_update",
+                    "league": league,
                     "date": str(date),
                     "games": sched.get("games", [])
-                })
+                }, league=league)
         except Exception:
             pass
 
@@ -276,43 +303,51 @@ class LiveSyncManager:
             away_t.get("sog"),
         )
 
-    async def _sync_single_game(self, game_id: str, force_broadcast: bool = False, light_mode: bool = False):
+    async def _sync_single_game(self, game_id: str, league: str = "nhl", force_broadcast: bool = False, light_mode: bool = False):
         gid = str(game_id)
+        gkey = f"{league}:{gid}"
         async with self._sync_semaphore:
             try:
-                payload = await fetch_game_live_payload(gid, force_fresh=True, light_mode=light_mode)
+                if league == "pwhl":
+                    payload = await pwhl_provider.get_pwhl_game_payload(get_http_client(), gid, xg_model=model)
+                    if payload:
+                        ttl = 3600 if payload.get("gameState") == "FINAL" else 15
+                        cache.set(f"pwhl:game:{gid}", payload, ttl=ttl)
+                else:
+                    payload = await fetch_game_live_payload(gid, force_fresh=True, light_mode=light_mode)
                 if not payload:
                     return
                 state = (payload.get("gameState") or "").upper()
                 if state in ["FINAL", "OFF", "OVER"]:
-                    self._final_games.add(gid)
+                    self._final_games.add(gkey)
 
                 fp = self._compute_fingerprint(payload)
-                prev_fp = self._last_game_fingerprints.get(gid)
+                prev_fp = self._last_game_fingerprints.get(gkey)
                 if force_broadcast or fp != prev_fp:
-                    self._last_game_fingerprints[gid] = fp
+                    self._last_game_fingerprints[gkey] = fp
                     pbp_count = len(payload.get("playByPlay") or [])
-                    print(f"[LiveSync] broadcast game={gid} state={state} plays={pbp_count} subs={len(self.game_subscribers.get(gid, []))}")
+                    print(f"[LiveSync] broadcast league={league} game={gid} state={state} plays={pbp_count} subs={len(self.game_subscribers.get(gkey, []))}")
                     await self.broadcast_to_game(gid, {
                         "type": "game_update",
+                        "league": league,
                         "gameId": gid,
                         "data": payload
-                    })
+                    }, league=league)
             except Exception as exc:
-                print(f"[LiveSync] Error syncing game {gid}: {exc}")
+                print(f"[LiveSync] Error syncing {league} game {gid}: {exc}")
                 traceback.print_exc()
 
-    async def broadcast_to_game(self, game_id: str, message: dict):
-        gid = str(game_id)
-        subscribers = list(self.game_subscribers.get(gid, []))
+    async def broadcast_to_game(self, game_id: str, message: dict, league: str = "nhl"):
+        gkey = f"{league}:{game_id}"
+        subscribers = list(self.game_subscribers.get(gkey, []))
         if not subscribers:
             return
         tasks = [self._safe_send(ws, message) for ws in subscribers]
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def broadcast_to_date(self, date: str, message: dict):
-        dt = str(date)
-        subscribers = list(self.date_subscribers.get(dt, []))
+    async def broadcast_to_date(self, date: str, message: dict, league: str = "nhl"):
+        dkey = f"{league}:{date}"
+        subscribers = list(self.date_subscribers.get(dkey, []))
         if not subscribers:
             return
         tasks = [self._safe_send(ws, message) for ws in subscribers]
@@ -329,29 +364,38 @@ class LiveSyncManager:
 
                 # 1. Sync watched live games every 3 seconds in parallel (skip finalized games)
                 games_to_sync = [
-                    gid for gid, subs in list(self.game_subscribers.items())
-                    if subs and gid not in self._final_games
+                    gkey for gkey, subs in list(self.game_subscribers.items())
+                    if subs and gkey not in self._final_games
                 ]
                 if games_to_sync:
-                    # Fetch full boxscore periodically (every 10th tick = 30s), otherwise light pbp-only mode
                     use_light = (tick % 10 != 0)
-                    await asyncio.gather(
-                        *(self._sync_single_game(gid, light_mode=use_light) for gid in games_to_sync),
-                        return_exceptions=True
-                    )
+                    tasks = []
+                    for gkey in games_to_sync:
+                        lg, gid = gkey.split(":", 1)
+                        # Sync PWHL live games every 3rd tick (~9s) to be gentle on HockeyTech API
+                        if lg == "pwhl" and tick % 3 != 0:
+                            continue
+                        tasks.append(self._sync_single_game(gid, league=lg, light_mode=use_light))
+                    if tasks:
+                        await asyncio.gather(*tasks, return_exceptions=True)
 
                 # 2. Sync schedule / game cards every 12 seconds (every 4th tick)
                 if tick % 4 == 0:
-                    dates_to_sync = [dt for dt, subs in list(self.date_subscribers.items()) if subs]
-                    for dt in dates_to_sync:
+                    dates_to_sync = [dkey for dkey, subs in list(self.date_subscribers.items()) if subs]
+                    for dkey in dates_to_sync:
+                        lg, dt = dkey.split(":", 1)
                         try:
-                            sched = await fetch_schedule_with_scores(dt, force_fresh=True)
+                            if lg == "pwhl":
+                                sched = await pwhl_provider.get_pwhl_schedule_for_date(get_http_client(), dt)
+                            else:
+                                sched = await fetch_schedule_with_scores(dt, force_fresh=True)
                             if sched and "games" in sched:
                                 await self.broadcast_to_date(dt, {
                                     "type": "schedule_update",
+                                    "league": lg,
                                     "date": dt,
                                     "games": sched.get("games", [])
-                                })
+                                }, league=lg)
                         except Exception:
                             pass
             except asyncio.CancelledError:
@@ -370,6 +414,7 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(prime_standings_cache())
     asyncio.create_task(_refresh_injuries_if_stale())
     asyncio.create_task(_refresh_news_if_stale())
+    asyncio.create_task(_refresh_pwhl_news_if_stale())
     yield
     sync_task.cancel()
     push_watcher_task.cancel()
@@ -745,37 +790,52 @@ def toggle_favorite(req: ToggleFavoriteRequest, user: Dict[str, Any] = Depends(g
 
 
 @app.get("/user/tailored-feed")
-async def get_tailored_feed(user: Dict[str, Any] = Depends(get_current_user)):
-    favs = get_user_favorites(user["id"])
+async def get_tailored_feed(league: str = "nhl", user: Dict[str, Any] = Depends(get_current_user)):
+    all_favs = get_user_favorites(user["id"])
+    lg = "pwhl" if str(league).lower() == "pwhl" else "nhl"
+    if lg == "pwhl":
+        favs = [f[5:].upper() for f in all_favs if f.upper().startswith("PWHL:")]
+    else:
+        favs = [f.upper() for f in all_favs if not f.upper().startswith("PWHL:")]
+
     if not favs:
         return {"favorites": [], "upcomingGames": [], "recentGames": [], "standings": []}
 
     fav_set = set(favs)
-    client = get_http_client()
-
-    # Fetch standings
-    standings_data = await get_standings_now()
-    fav_standings = [
-        s for s in standings_data.get("standings", [])
-        if s.get("teamAbbrev", {}).get("default") in fav_set
-    ]
-
-    # Fetch current week AND past 7 days concurrently so Recent Results includes the past week
     past_week_date = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    today_str = datetime.now().strftime("%Y-%m-%d")
 
-    async def fetch_past_week():
-        url = f"https://api-web.nhle.com/v1/schedule/{past_week_date}"
-        res = await nhl_get(url)
-        if res.status_code != 200:
-            return {"gameWeek": []}
-        return fix_double_encoding(res.json())
+    if lg == "pwhl":
+        client = get_http_client()
+        standings_data, cur_sched, past_sched = await asyncio.gather(
+            pwhl_provider.get_pwhl_standings(client),
+            pwhl_provider.get_pwhl_schedule_for_date(client, today_str),
+            pwhl_provider.get_pwhl_schedule_for_date(client, past_week_date),
+        )
+        fav_standings = [
+            s for s in standings_data.get("standings", [])
+            if (s.get("teamAbbrev") or {}).get("default") in fav_set
+        ]
+        combined_days = list(past_sched.get("gameWeek", [])) + list(cur_sched.get("gameWeek", []))
+    else:
+        standings_data = await get_standings_now()
+        fav_standings = [
+            s for s in standings_data.get("standings", [])
+            if s.get("teamAbbrev", {}).get("default") in fav_set
+        ]
 
-    schedule_data, past_schedule_data = await asyncio.gather(
-        get_schedule_week(),
-        cache.get_or_set(f"schedule_week_{past_week_date}", fetch_past_week, ttl=300),
-    )
+        async def fetch_past_week():
+            url = f"https://api-web.nhle.com/v1/schedule/{past_week_date}"
+            res = await nhl_get(url)
+            if res.status_code != 200:
+                return {"gameWeek": []}
+            return fix_double_encoding(res.json())
 
-    combined_days = list(past_schedule_data.get("gameWeek", [])) + list(schedule_data.get("gameWeek", []))
+        schedule_data, past_schedule_data = await asyncio.gather(
+            get_schedule_week(),
+            cache.get_or_set(f"schedule_week_{past_week_date}", fetch_past_week, ttl=300),
+        )
+        combined_days = list(past_schedule_data.get("gameWeek", [])) + list(schedule_data.get("gameWeek", []))
     seen_ids = set()
     upcoming_games = []
     recent_games = []
@@ -802,6 +862,7 @@ async def get_tailored_feed(user: Dict[str, Any] = Depends(get_current_user)):
     upcoming_games.sort(key=lambda g: (g.get("gameDate") or "", g.get("startTimeUTC") or ""))
 
     return fix_double_encoding({
+        "league": lg,
         "favorites": favs,
         "upcomingGames": upcoming_games[:6],
         "recentGames": recent_games[:6],
@@ -2995,12 +3056,106 @@ def _strip_html(raw: str) -> str:
 
 _injuries_lock = asyncio.Lock()
 _news_lock = asyncio.Lock()
+_pwhl_news_lock = asyncio.Lock()
+
+_PWHL_TEAM_KEYWORDS: Dict[str, List[str]] = {
+    "BOS": ["boston fleet", "fleet", "boston"],
+    "DET": ["detroit clutch", "clutch", "detroit"],
+    "HAM": ["hamilton havoc", "havoc", "hamilton"],
+    "MIN": ["minnesota frost", "frost", "minnesota"],
+    "MTL": ["montreal victoire", "montréal victoire", "victoire", "montreal", "montréal"],
+    "NY": ["new york sirens", "sirens", "new york"],
+    "OTT": ["ottawa charge", "charge", "ottawa"],
+    "SJ": ["san jose sea lions", "sea lions", "san jose"],
+    "SEA": ["seattle torrent", "torrent", "seattle"],
+    "TOR": ["toronto sceptres", "sceptres", "toronto"],
+    "VAN": ["vancouver goldeneyes", "goldeneyes", "vancouver"],
+    "VGS": ["vegas vanguards", "vanguards", "las vegas", "vegas"],
+}
 
 
-async def _refresh_injuries_if_stale():
+def _tag_pwhl_teams_in_text(text_str: str) -> List[str]:
+    low = (text_str or "").lower()
+    found = []
+    for abbr, kws in _PWHL_TEAM_KEYWORDS.items():
+        if any(_re.search(r"\b" + _re.escape(kw) + r"\b", low) for kw in kws):
+            found.append(abbr)
+    return found
+
+
+def _parse_rss_or_atom_items(xml_text: str, source_name: str, is_pwhl: bool = False) -> List[Dict[str, Any]]:
+    items_out: List[Dict[str, Any]] = []
+    root = _ET.fromstring(xml_text)
+
+    # Standard RSS <item>
+    rss_items = root.findall(".//item")
+    if rss_items:
+        for item in rss_items[:35]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            raw_guid = (item.findtext("guid") or link or title).strip()
+            desc_raw = item.findtext("description") or ""
+            pub_raw = item.findtext("pubDate") or ""
+            if not title or not link:
+                continue
+            pub_dt = datetime.utcnow()
+            if pub_raw:
+                try:
+                    parsed = _parsedate_to_datetime(pub_raw)
+                    pub_dt = parsed.replace(tzinfo=None)
+                except Exception:
+                    pass
+            summary = _strip_html(desc_raw)
+            teams = _tag_pwhl_teams_in_text(f"{title} {summary}") if is_pwhl else _tag_teams_in_text(f"{title} {summary}")
+            guid = f"pwhl:{raw_guid}" if is_pwhl else raw_guid
+            items_out.append({
+                "guid": guid,
+                "title": title,
+                "url": link,
+                "source": source_name,
+                "summary": summary,
+                "publishedAt": pub_dt,
+                "teams": teams,
+            })
+        return items_out
+
+    # Atom <entry> fallback
+    ns = {"atom": "http://www.w3.org/2005/Atom"}
+    atom_entries = root.findall(".//atom:entry", ns) or root.findall(".//entry")
+    for entry in atom_entries[:35]:
+        title = (entry.findtext("atom:title", namespaces=ns) or entry.findtext("title") or "").strip()
+        link_el = entry.find("atom:link", ns) or entry.find("link")
+        link = (link_el.attrib.get("href") if link_el is not None else "") or ""
+        raw_guid = (entry.findtext("atom:id", namespaces=ns) or entry.findtext("id") or link or title).strip()
+        desc_raw = entry.findtext("atom:summary", namespaces=ns) or entry.findtext("summary") or ""
+        pub_raw = entry.findtext("atom:published", namespaces=ns) or entry.findtext("atom:updated", namespaces=ns) or ""
+        if not title or not link:
+            continue
+        pub_dt = datetime.utcnow()
+        if pub_raw:
+            try:
+                pub_dt = datetime.fromisoformat(pub_raw.replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                pass
+        summary = _strip_html(desc_raw)
+        teams = _tag_pwhl_teams_in_text(f"{title} {summary}") if is_pwhl else _tag_teams_in_text(f"{title} {summary}")
+        guid = f"pwhl:{raw_guid}" if is_pwhl else raw_guid
+        items_out.append({
+            "guid": guid,
+            "title": title,
+            "url": link,
+            "source": source_name,
+            "summary": summary,
+            "publishedAt": pub_dt,
+            "teams": teams,
+        })
+    return items_out
+
+
+async def _refresh_injuries_if_stale(wait_if_locked: bool = False):
     if cache.get("injuries_refresh_gate"):
         return
-    if _injuries_lock.locked():
+    if not wait_if_locked and _injuries_lock.locked():
         return
     async with _injuries_lock:
         if cache.get("injuries_refresh_gate"):
@@ -3061,17 +3216,17 @@ async def get_injuries(
     items = await asyncio.to_thread(query_injuries_db, team, since, include_inactive)
     if not cache.get("injuries_refresh_gate"):
         if items:
-            asyncio.create_task(_refresh_injuries_if_stale())
+            asyncio.create_task(_refresh_injuries_if_stale(wait_if_locked=False))
         else:
-            await _refresh_injuries_if_stale()
+            await _refresh_injuries_if_stale(wait_if_locked=True)
             items = await asyncio.to_thread(query_injuries_db, team, since, include_inactive)
     return {"count": len(items), "injuries": items}
 
 
-async def _refresh_news_if_stale():
+async def _refresh_news_if_stale(wait_if_locked: bool = False):
     if cache.get("news_refresh_gate"):
         return
-    if _news_lock.locked():
+    if not wait_if_locked and _news_lock.locked():
         return
     async with _news_lock:
         if cache.get("news_refresh_gate"):
@@ -3086,39 +3241,46 @@ async def _refresh_news_if_stale():
                 res = await asyncio.wait_for(nhl_get(feed_url), timeout=8.0)
                 if res.status_code != 200 or not res.text:
                     continue
-                root = _ET.fromstring(res.text)
-                for item in root.findall(".//item")[:35]:
-                    title = (item.findtext("title") or "").strip()
-                    link = (item.findtext("link") or "").strip()
-                    guid = (item.findtext("guid") or link or title).strip()
-                    desc_raw = item.findtext("description") or ""
-                    pub_raw = item.findtext("pubDate") or ""
-                    if not title or not link:
-                        continue
-                    pub_dt = datetime.utcnow()
-                    if pub_raw:
-                        try:
-                            parsed = _parsedate_to_datetime(pub_raw)
-                            pub_dt = parsed.replace(tzinfo=None)
-                        except Exception:
-                            pass
-                    summary = _strip_html(desc_raw)
-                    teams = _tag_teams_in_text(f"{title} {summary}")
-                    all_items.append({
-                        "guid": guid,
-                        "title": title,
-                        "url": link,
-                        "source": source_name,
-                        "summary": summary,
-                        "publishedAt": pub_dt,
-                        "teams": teams,
-                    })
+                all_items.extend(_parse_rss_or_atom_items(res.text, source_name, is_pwhl=False))
             except Exception as e:
                 print(f"[News] failed to fetch {source_name}: {e}")
 
         if all_items:
             await asyncio.to_thread(upsert_news_articles_db, all_items)
             cache.set("news_refresh_gate", True, ttl=600)
+
+
+async def _refresh_pwhl_news_if_stale(wait_if_locked: bool = False):
+    if cache.get("pwhl_news_refresh_gate"):
+        return
+    if not wait_if_locked and _pwhl_news_lock.locked():
+        return
+    async with _pwhl_news_lock:
+        if cache.get("pwhl_news_refresh_gate"):
+            return
+        feeds = [
+            ("The Ice Garden", "https://www.theicegarden.com/rss/"),
+            ("Google News PWHL", "https://news.google.com/rss/search?q=PWHL&hl=en-US&gl=US&ceid=US:en"),
+        ]
+        all_items: List[Dict[str, Any]] = []
+        for source_name, feed_url in feeds:
+            try:
+                res = await asyncio.wait_for(nhl_get(feed_url), timeout=8.0)
+                if res.status_code != 200 or not res.text:
+                    continue
+                parsed = _parse_rss_or_atom_items(res.text, source_name, is_pwhl=True)
+                for art in parsed:
+                    blob = f"{art.get('title', '')} {art.get('summary', '')}".lower()
+                    # Drop generic NHL articles that don't actually mention PWHL or a PWHL team
+                    if "nhl" in blob and "pwhl" not in blob and not art.get("teams"):
+                        continue
+                    all_items.append(art)
+            except Exception as e:
+                print(f"[PWHL News] failed to fetch {source_name}: {e}")
+
+        if all_items:
+            await asyncio.to_thread(upsert_news_articles_db, all_items)
+            cache.set("pwhl_news_refresh_gate", True, ttl=600)
 
 
 @app.get("/news")
@@ -3137,14 +3299,14 @@ async def get_news(
         team_list = [team.upper()]
     elif teams:
         team_list = [t.strip().upper() for t in teams.split(",") if t.strip()]
-    items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since)
+    items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since, "nhl")
     if not cache.get("news_refresh_gate"):
         if items:
-            asyncio.create_task(_refresh_news_if_stale())
+            asyncio.create_task(_refresh_news_if_stale(wait_if_locked=False))
         else:
-            await _refresh_news_if_stale()
-            items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since)
-    return {"count": len(items), "articles": items}
+            await _refresh_news_if_stale(wait_if_locked=True)
+            items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since, "nhl")
+    return {"league": "nhl", "count": len(items), "articles": items}
 
 
 @app.get("/matchup/lifetime/{team_a}/{team_b}")
@@ -3316,9 +3478,50 @@ async def pwhl_get_schedule(date: str):
 @app.get("/pwhl/standings/now")
 async def pwhl_get_standings_now():
     try:
-        return await pwhl_provider.get_pwhl_standings(get_http_client())
+        data = await pwhl_provider.get_pwhl_standings(get_http_client())
+        # Strip internal _rawRow helper before returning JSON
+        cleaned = [{k: v for k, v in s.items() if k != "_rawRow"} for s in data.get("standings", [])]
+        return {"standings": cleaned, "seasonId": data.get("seasonId")}
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"PWHL standings error: {e}")
+
+
+@app.get("/pwhl/standings/history")
+async def pwhl_get_standings_history(weeks: int = 12):
+    try:
+        return await pwhl_provider.get_pwhl_standings_history(get_http_client(), weeks=weeks)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL standings history error: {e}")
+
+
+@app.get("/pwhl/team-rankings")
+async def pwhl_get_team_rankings():
+    try:
+        return await pwhl_provider.get_pwhl_team_rankings(get_http_client())
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL team rankings error: {e}")
+
+
+@app.get("/pwhl/news")
+async def pwhl_get_news(
+    team: Optional[str] = None,
+    teams: Optional[str] = None,
+    limit: int = 15,
+    since: Optional[str] = None,
+):
+    team_list: Optional[List[str]] = None
+    if team:
+        team_list = [team.upper()]
+    elif teams:
+        team_list = [t.strip().upper() for t in teams.split(",") if t.strip()]
+    items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since, "pwhl")
+    if not cache.get("pwhl_news_refresh_gate"):
+        if items:
+            asyncio.create_task(_refresh_pwhl_news_if_stale(wait_if_locked=False))
+        else:
+            await _refresh_pwhl_news_if_stale(wait_if_locked=True)
+            items = await asyncio.to_thread(query_news_articles_db, team_list, limit, since, "pwhl")
+    return {"league": "pwhl", "count": len(items), "articles": items}
 
 
 @app.get("/pwhl/roster/{team_abbr}")
@@ -3331,21 +3534,31 @@ async def pwhl_get_roster(team_abbr: str):
         raise HTTPException(status_code=502, detail=f"PWHL roster error: {e}")
 
 
+@app.get("/pwhl/team/{team_abbr}/coach")
+async def pwhl_get_team_coach(team_abbr: str):
+    try:
+        return await pwhl_provider.get_pwhl_team_coach(get_http_client(), team_abbr)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL coach error: {e}")
+
+
 @app.get("/pwhl/team/{team_abbr}/overview")
 async def pwhl_get_team_overview(team_abbr: str):
     abbr = team_abbr.upper().strip()
-    try:
-        roster = await pwhl_provider.get_pwhl_roster(get_http_client(), abbr)
-    except KeyError:
+    roster_res, coach_res, news_res = await asyncio.gather(
+        pwhl_provider.get_pwhl_roster(get_http_client(), abbr),
+        pwhl_provider.get_pwhl_team_coach(get_http_client(), abbr),
+        pwhl_get_news(team=abbr, limit=5),
+        return_exceptions=True,
+    )
+    if isinstance(roster_res, KeyError):
         raise HTTPException(status_code=404, detail="PWHL team not found.")
-    except Exception:
-        roster = {"forwards": [], "defensemen": [], "goalies": []}
     return {
         "teamAbbr": abbr,
-        "roster": roster,
-        "coach": None,
+        "roster": roster_res if not isinstance(roster_res, Exception) else {"forwards": [], "defensemen": [], "goalies": []},
+        "coach": coach_res if not isinstance(coach_res, Exception) else None,
         "injuries": [],
-        "news": [],
+        "news": news_res.get("articles", []) if isinstance(news_res, dict) else [],
     }
 
 
@@ -3373,6 +3586,34 @@ async def pwhl_get_game(game_id: str):
         return payload
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"PWHL game error: {e}")
+
+
+@app.get("/pwhl/game/{game_id}/insights")
+async def pwhl_get_game_insights(game_id: str):
+    try:
+        return await pwhl_provider.get_pwhl_game_insights(get_http_client(), str(game_id))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL insights error: {e}")
+
+
+@app.get("/pwhl/matchup/lifetime/{team_a}/{team_b}")
+async def pwhl_get_lifetime_matchup(team_a: str, team_b: str):
+    a = team_a.upper().strip()
+    b = team_b.upper().strip()
+    if a == b:
+        raise HTTPException(status_code=400, detail="Teams must be different.")
+    sorted_pair = sorted([a, b])
+    pair_key = f"PWHL:{sorted_pair[0]}-{sorted_pair[1]}"
+    cached = get_lifetime_matchup_db(pair_key, max_age_hours=24)
+    if cached:
+        return cached
+    try:
+        payload = await pwhl_provider.get_pwhl_lifetime_matchup(get_http_client(), a, b)
+        if payload and payload.get("totalGames", 0) > 0:
+            save_lifetime_matchup_db(pair_key, payload)
+        return payload
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"PWHL lifetime matchup error: {e}")
 
 
 @app.get("/pwhl/boxscore/{game_id}")
